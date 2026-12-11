@@ -3,7 +3,7 @@
 #  - Docker running      -> build only if the source changed since the last build, start, open the page
 #  - Already up to date  -> just open the page
 # With Tailscale signed in (and HTTPS certificates enabled for the tailnet), the app is published to YOUR
-# tailnet only as https://<this-pc>.<tailnet>.ts.net (tailscale serve; kept across reboots). Other devices
+# tailnet only as https://<this-pc>.<tailnet>.ts.net:9443 (tailscale serve; kept across reboots). Other devices
 # use that address; https is what lets their browsers use the microphone.
 # With an NVIDIA GPU (nvidia-smi works) docker-compose.gpu.yml is added, unless COMPOSE_FILE is set.
 # The last-built source fingerprint is kept in %LOCALAPPDATA%\ClassRecording\build.stamp (not in the repo).
@@ -17,6 +17,7 @@ param(
 $ErrorActionPreference = "Continue"   # native tools report through exit codes, checked below
 $Root = Split-Path -Parent $PSScriptRoot
 $Url = "http://localhost:8282"
+$RemotePort = 9443
 $StampDir = Join-Path $env:LOCALAPPDATA "ClassRecording"
 $Stamp = Join-Path $StampDir "build.stamp"
 $Host.UI.RawUI.WindowTitle = "ClassRecording"
@@ -69,26 +70,25 @@ function Publish-Tailnet {
         Say "다른 기기에서 쓰려면 Tailscale 관리 페이지 DNS에서 HTTPS Certificates를 켜세요"
         return $null
     }
-    # Already published (any https port proxying to 8282)?
+    # Tailnet-only serve can use any port; 443, 8443 and 10000 are left free for Funnel.
+    $url = "https://${name}:$RemotePort"
     $cfg = & $ts serve status --json 2>$null | Out-String | ConvertFrom-Json
-    $used = @()
     if ($cfg -and $cfg.Web) {
         foreach ($site in $cfg.Web.PSObject.Properties) {
             $port = ($site.Name -split ":")[-1]
-            $used += $port
-            foreach ($h in $site.Value.Handlers.PSObject.Properties) {
-                if ($h.Name -eq "/" -and "$($h.Value.Proxy)" -match ":8282/?$") {
-                    return $(if ($port -eq "443") { "https://$name" } else { "https://${name}:$port" })
-                }
+            $handlers = @($site.Value.Handlers.PSObject.Properties)
+            $ours = $handlers | Where-Object { $_.Name -eq "/" -and "$($_.Value.Proxy)" -match ":8282/?$" }
+            if ($port -eq "$RemotePort") {
+                if ($ours) { return $url }
+                Say "Tailscale https 포트 $RemotePort 를 다른 프로젝트가 쓰고 있습니다"; return $null
             }
+            # An older launcher published the app on another port: release it if only this app is there.
+            if ($ours -and $handlers.Count -eq 1) { & $ts serve --https=$port off *> $null }
         }
     }
-    # Tailscale serves https on 443, 8443 and 10000; take the first one no other project uses.
-    $port = @("443", "8443", "10000") | Where-Object { $used -notcontains $_ } | Select-Object -First 1
-    if (-not $port) { Say "Tailscale https 포트(443, 8443, 10000)가 모두 다른 프로젝트에 쓰이고 있습니다"; return $null }
-    & $ts serve --bg --https=$port 8282 *> $null
-    if ($LASTEXITCODE -ne 0) { Say "Tailscale 공개에 실패했습니다 ('tailscale serve --bg 8282'로 확인)"; return $null }
-    return $(if ($port -eq "443") { "https://$name" } else { "https://${name}:$port" })
+    & $ts serve --bg --https=$RemotePort 8282 *> $null
+    if ($LASTEXITCODE -ne 0) { Say "Tailscale 공개에 실패했습니다 ('tailscale serve --bg --https=$RemotePort 8282'로 확인)"; return $null }
+    return $url
 }
 
 function Wait-Page {
