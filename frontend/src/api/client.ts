@@ -1,5 +1,5 @@
 import type {
-  AiKind, Bookmark, Course, Job, Lang, Material, Segment, SessionDetail, SessionSummary, Settings, Source,
+  AiKind, Bookmark, Course, CourseMaterials, Job, Lang, Material, Segment, SessionDetail, SessionSummary, Settings, Source,
 } from "./types";
 
 /** Slide label shown in the transcript: "7-12" with a chapter prefix, "12" without. */
@@ -40,7 +40,16 @@ export const api = {
   deleteCourse: (id: number) => req<{ deleted: number }>("DELETE", `/api/courses/${id}`),
   zipUrl: (ids: number[], kinds: string[]) => `/api/downloads.zip?ids=${ids.join(",")}&kinds=${kinds.join(",")}`,
   materialsFolders: () => req<string[]>("GET", "/api/materials-folders"),
-  folderMaterials: (courseId: number) => req<Material[]>("GET", `/api/courses/${courseId}/folder-materials`),
+  courseMaterials: (courseId: number) => req<CourseMaterials>("GET", `/api/courses/${courseId}/materials`),
+  uploadMaterial: (courseId: number, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<{ material: Material; job: Job | null }>("POST", `/api/courses/${courseId}/materials`, fd);
+  },
+  deleteMaterial: (courseId: number, name: string) =>
+    req<{ deleted: string }>("DELETE", `/api/courses/${courseId}/materials/${encodeURIComponent(name)}`),
+  materialGlossary: (courseId: number, name: string) =>
+    req<Job>("POST", `/api/courses/${courseId}/materials/${encodeURIComponent(name)}/glossary`),
 
   sessions: (courseId?: number) => req<SessionSummary[]>("GET", `/api/sessions${courseId ? `?course_id=${courseId}` : ""}`),
   createSession: (b: { course_id: number; date: string; language: Lang; source: Source }) =>

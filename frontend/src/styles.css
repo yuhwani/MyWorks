@@ -166,6 +166,30 @@ body.popout-body { margin: 0; background: var(--bg); }
 .pdf-stage canvas { box-shadow: 0 1px 6px rgba(0, 0, 0, 0.15); background: #fff; }
 .pdf-bar { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px; background: var(--panel); border-top: 1px solid var(--line); font-size: 14px; }
 .pdf-page input { width: 64px; padding: 3px 6px; text-align: right; }
+.pdf-stage { position: relative; }
+.pdf.full { position: fixed; inset: 0; z-index: 200; border: none; border-radius: 0; background: #1b1b22; }
+.pdf.full .pdf-stage canvas { box-shadow: none; }
+.pdf-tap { position: absolute; top: 0; bottom: 0; width: 30%; border: none; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pdf-tap.prev { left: 0; }
+.pdf-tap.next { right: 0; }
+.pdf-tap:disabled { cursor: default; }
+.pdf-full-btn { margin-left: 8px; }
+
+.ws-row { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.ws-row > .ws-body { flex: 1; min-width: 0; }
+.deck-side { width: 230px; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px; min-height: 0; overflow: auto; }
+.deck-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.deck-list button {
+  width: 100%; display: flex; align-items: center; gap: 6px; padding: 7px 8px; border: none; border-radius: 8px;
+  background: none; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: var(--text);
+}
+.deck-list button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-list button .icon { flex: none; color: var(--muted); }
+.deck-list button:hover:not(:disabled) { background: var(--accent-soft); }
+.deck-list button.on { background: var(--accent-soft); color: var(--accent-hover); font-weight: 600; }
+.deck-list button.on .icon { color: var(--accent); }
+.ws-tools .btn.on { background: var(--accent-soft); color: var(--accent-hover); border-color: transparent; }
+@media (max-width: 900px) { .deck-side { width: 180px; } }
 .slide-chip { font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
 .slide-head {
   margin: 10px 0 2px; font-weight: 700; color: var(--accent); font-size: 13px; font-variant-numeric: tabular-nums;
@@ -201,6 +225,16 @@ body.popout-body { margin: 0; background: var(--bg); }
 .drop:hover { border-color: var(--accent); }
 .drop.big { padding: 36px 16px; }
 .drop input { display: none; }
+.drop.busy { cursor: progress; opacity: 0.7; }
+.drop .icon { vertical-align: -3px; }
+.mat-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.mat-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.mat-list li:last-child { border-bottom: none; }
+.mat-list li > .icon { color: var(--accent); flex: none; }
+.mat-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.mat-list .row { flex-wrap: nowrap; gap: 2px; }
+.mat-list .nowrap { white-space: nowrap; }
+.mat-sub { margin: 8px 0 0; font-size: 14px; }
 
 .doc-tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
 .doc-tabs button {

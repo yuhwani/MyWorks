@@ -63,6 +63,35 @@ def submit(kind: str, session_id: int, fn: Callable[[dict], None], heavy: bool =
     return job
 
 
+_course_jobs: dict[int, list[str]] = {}
+
+
+def submit_course(kind: str, course_id: int, fn: Callable[[dict], str]) -> dict:
+    """Course-level work (e.g. glossary from an uploaded deck) on its own thread, so it never waits
+    behind a refine pass held back by a live recording. fn returns the message shown when done."""
+    job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "queued", "progress": 0.0, "message": "대기 중"}
+    _jobs[job["id"]] = job
+    _course_jobs.setdefault(course_id, []).append(job["id"])
+
+    def run():
+        job["status"], job["message"] = "running", "처리 중"
+        try:
+            msg = fn(job)
+            job["status"], job["progress"], job["message"] = "done", 1.0, msg or "완료"
+        except Exception as e:
+            log.exception("job %s failed", job["id"])
+            job["status"], job["message"] = "error", str(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+def course_task(course_id: int) -> dict | None:
+    """The course's running job if any, otherwise its latest one."""
+    js = [_jobs[i] for i in _course_jobs.get(course_id, []) if i in _jobs]
+    return next((j for j in reversed(js) if j["status"] in ("queued", "running")), js[-1] if js else None)
+
+
 def _worker():
     while True:
         _, run = _q.get()

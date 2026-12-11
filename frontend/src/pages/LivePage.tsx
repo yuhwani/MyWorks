@@ -49,6 +49,8 @@ export function LiveScreen({ id, inPopup }: { id: number; inPopup: boolean }) {
   const rec = useRecorder();
   const { data: session, reload } = useLoad(() => api.session(id), [id]);
   const { data: settings } = useLoad(api.settings, []);
+  const courseId = session?.course_id;
+  const { data: courseMats } = useLoad(() => (courseId ? api.courseMaterials(courseId) : Promise.resolve(null)), [courseId]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [page, setPage] = useState(1);
   const [showTranscript, setShowTranscript] = useState(true);
@@ -164,6 +166,22 @@ export function LiveScreen({ id, inPopup }: { id: number; inPopup: boolean }) {
     }
   };
 
+  /** A deck uploaded to the course (or in its materials folder). */
+  const linkDeck = async (name: string) => {
+    setErr(null);
+    setSwapping(`${name} 불러오는 중…`);
+    try {
+      await api.linkDeck(id, name);
+      setLocalDeck({ name, url: api.deckUrl(id, name), prefix: deckPrefix(name) });
+      setPage(1);
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setSwapping(null);
+    }
+  };
+
   const changePrefix = async (v: string) => {
     try {
       await api.setDeckPrefix(id, v);
@@ -180,12 +198,12 @@ export function LiveScreen({ id, inPopup }: { id: number; inPopup: boolean }) {
       bookmarks={bookmarks} err={err} stopping={stopping} inPopup={inPopup}
       deckName={deckName} deckUrl={localDeck && localDeck.name === deckName ? localDeck.url : deckName ? api.deckUrl(id, deckName) : null}
       deckPrefix={prefix} swapping={swapping} onSwitchDeck={switchDeck}
+      courseFiles={courseMats?.files.map((f) => f.name) ?? []} onLinkDeck={linkDeck}
       onStar={star} onStop={stop} onLoadDeck={loadDeck} onPrefix={changePrefix} onResume={resume}
       onPopout={() => {
         if (liveWindow.open(id)) nav(`/sessions/${id}`);
         else setErr("팝업이 차단되었습니다. 주소창 오른쪽의 팝업 차단 아이콘에서 허용해 주세요.");
       }}
-      onPopin={() => { liveWindow.close(); nav(`/live/${id}`); }}
       onEndWithoutRecorder={async () => { await api.stop(id); liveWindow.close(); nav(`/sessions/${id}`); }} />
   );
 }
@@ -212,10 +230,11 @@ interface WsProps {
   deckPrefix: string | null;
   swapping: string | null;
   onSwitchDeck: (name: string) => void;
+  courseFiles: string[];
+  onLinkDeck: (name: string) => void;
   onPrefix: (v: string) => void;
   onResume: (s: CaptureSource) => void;
   onPopout: () => void;
-  onPopin: () => void;
   onEndWithoutRecorder: () => void;
 }
 
@@ -233,6 +252,10 @@ function Workspace(p: WsProps) {
   const panelDrop = useDeckDrop(take, reject);
   useEffect(() => setPrefix(p.deckPrefix ?? ""), [p.deckPrefix]);
   const usedDecks = session.materials.map((m) => m.name).filter((n) => n.toLowerCase().endsWith(".pdf") && n !== deck);
+  const courseDecks = p.courseFiles.filter((n) => n !== deck && !usedDecks.includes(n));
+  // current deck, decks this lecture used, then the rest of the course's materials
+  const sideDecks = [...new Set([...(deck ? [deck] : []), ...usedDecks, ...p.courseFiles])];
+  const [sideOpen, setSideOpen] = useState(() => window.innerWidth >= 1100);
 
   return (
     <div className="ws" {...deckDrop.handlers}>
@@ -241,6 +264,14 @@ function Workspace(p: WsProps) {
           <div className="swap-panel card" onClick={(e) => e.stopPropagation()}>
             <div className="row"><h3>{deck ? "강의자료 교체" : "강의자료 불러오기"}</h3><span className="spacer" />
               <button className="btn tiny ghost" onClick={() => setSwapOpen(false)}>닫기</button></div>
+            {courseDecks.length > 0 && (
+              <div className="stack-sm">
+                <span className="muted small">수업 자료에서 고르기</span>
+                <div className="row">{courseDecks.map((n) => (
+                  <button key={n} className="btn tiny" onClick={() => { setSwapOpen(false); p.onLinkDeck(n); }}><Icon name="file" size={13} /> {n}</button>
+                ))}</div>
+              </div>
+            )}
             <label className={`drop big${panelDrop.over ? " over" : ""}`} {...panelDrop.handlers}>
               <Icon name="file" size={26} />
               <strong>새 강의자료를 여기로 끌어다 놓으세요</strong>
@@ -296,6 +327,9 @@ function Workspace(p: WsProps) {
       </div>
 
       <div className="ws-tools">
+        <button className={`btn tiny${sideOpen ? " on" : ""}`} onClick={() => setSideOpen(!sideOpen)} title="강의자료 목록">
+          <Icon name="panelLeft" /> 자료 목록
+        </button>
         <button className="btn tiny" onClick={() => setSwapOpen(true)}>
           <Icon name="file" /> {deck ? "강의자료 교체" : "강의자료 불러오기 (PDF·PPT, 끌어다 놓기 가능)"}
         </button>
@@ -314,9 +348,7 @@ function Workspace(p: WsProps) {
           </>
         )}
         <span className="spacer" />
-        {p.inPopup
-          ? <button className="btn tiny" onClick={p.onPopin}>원래 창으로</button>
-          : <button className="btn tiny" onClick={p.onPopout}>⧉ 새 창으로 열기</button>}
+        {!p.inPopup && <button className="btn tiny" onClick={p.onPopout}>⧉ 새 창으로 열기</button>}
       </div>
 
       {mine && rec.error && <div className="banner error">{rec.error} <button className="btn tiny ghost" onClick={() => recorder.dismissError()}>닫기</button></div>}
@@ -325,14 +357,34 @@ function Workspace(p: WsProps) {
       {p.err && <div className="banner error">{p.err}</div>}
       {dropErr && <div className="banner error">{dropErr}</div>}
 
-      <div className={`ws-body${deck ? " with-deck" : ""}${deck && !p.showTranscript ? " no-transcript" : ""}`}>
-        {deck && (
-          <PdfViewer url={p.deckUrl!} page={p.page} onPage={p.onPage} label={p.label} />
+      <div className="ws-row">
+        {sideOpen && (
+          <aside className="deck-side card">
+            <div className="row"><strong>강의자료</strong><span className="spacer" />
+              <button className="btn tiny ghost" onClick={() => setSideOpen(false)} aria-label="목록 닫기"><Icon name="chevronLeft" size={14} /></button></div>
+            {sideDecks.length === 0 && <span className="muted small">이 과목에 올린 자료가 없습니다.</span>}
+            <ul className="deck-list">
+              {sideDecks.map((n) => (
+                <li key={n}>
+                  <button className={n === deck ? "on" : ""} title={n} disabled={!!p.swapping}
+                    onClick={() => n !== deck && (usedDecks.includes(n) ? p.onSwitchDeck(n) : p.onLinkDeck(n))}>
+                    <Icon name="file" size={14} /><span>{n}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button className="btn tiny" onClick={() => setSwapOpen(true)}><Icon name="plus" size={14} /> 다른 파일 불러오기</button>
+          </aside>
         )}
-        {(!deck || p.showTranscript) && (
-          <Transcript segments={segments} partial={mine ? rec.partial : null} bookmarks={p.bookmarks} autoScroll
-            currentSlide={deck ? p.label(p.page) : null} onSegmentUpdate={(s) => recorder.updateSegment(s)} />
-        )}
+        <div className={`ws-body${deck ? " with-deck" : ""}${deck && !p.showTranscript ? " no-transcript" : ""}`}>
+          {deck && (
+            <PdfViewer url={p.deckUrl!} page={p.page} onPage={p.onPage} label={p.label} />
+          )}
+          {(!deck || p.showTranscript) && (
+            <Transcript segments={segments} partial={mine ? rec.partial : null} bookmarks={p.bookmarks} autoScroll
+              currentSlide={deck ? p.label(p.page) : null} onSegmentUpdate={(s) => recorder.updateSegment(s)} />
+          )}
+        </div>
       </div>
     </div>
   );

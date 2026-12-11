@@ -274,6 +274,25 @@ def _part_prompt(i: int, n: int, a: int, b: int | None, written: str) -> str:
     return "<이번 구간>\n" + "\n".join(lines) + "\n</이번 구간>"
 
 
+def _json_call(model: str, content: list, schema: dict, max_tokens: int = 16000):
+    try:
+        with _client().beta.messages.stream(
+            model=model, max_tokens=max_tokens,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+            messages=[{"role": "user", "content": content}], **_extra(model),
+        ) as stream:
+            msg = stream.get_final_message()
+    except anthropic.AuthenticationError:
+        raise AIError("Claude API 키가 올바르지 않습니다.")
+    except anthropic.APIConnectionError:
+        raise AIError("인터넷 연결을 확인하세요.")
+    except anthropic.APIStatusError as e:
+        raise AIError(_status_message(e))
+    import json
+
+    return json.loads(_text_of(msg)), msg
+
+
 CLASSIFY_PROMPT = """아래는 강의 녹취록입니다. 각 줄은 `#번호 [시각] (화자) 내용`입니다.
 화자는 목소리로 자동 구분한 것입니다: (교수) = 강의하는 사람, (다른 사람) = 마이크 근처의 학생 등.
 
@@ -313,22 +332,7 @@ def classify_lines(session_id: int) -> dict:
                       f"{x['text']}" for x in segs)
     content = [{"type": "text", "text": f"<과목>{s['course_name']}</과목>\n<녹취록>\n{lines}\n</녹취록>"},
                {"type": "text", "text": CLASSIFY_PROMPT}]
-    try:
-        with _client().beta.messages.stream(
-            model=model, max_tokens=16000,
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": CLASSIFY_SCHEMA}},
-            messages=[{"role": "user", "content": content}], **_extra(model),
-        ) as stream:
-            msg = stream.get_final_message()
-    except anthropic.AuthenticationError:
-        raise AIError("Claude API 키가 올바르지 않습니다.")
-    except anthropic.APIConnectionError:
-        raise AIError("인터넷 연결을 확인하세요.")
-    except anthropic.APIStatusError as e:
-        raise AIError(_status_message(e))
-    import json
-
-    result = json.loads(_text_of(msg))
+    result, msg = _json_call(model, content, CLASSIFY_SCHEMA)
     ids = {x["id"]: x for x in segs}
     off = [(o["id"], o["reason"][:60]) for o in result["off_topic"]
            if o["id"] in ids and ids[o["id"]]["speaker"] == "lecturer"]
@@ -341,6 +345,66 @@ def classify_lines(session_id: int) -> dict:
     log.info("classify session %s: off_topic %d, kept other %d, cost $%.4f", session_id, len(off), len(keep),
              _cost(model, msg.usage))
     return {"off_topic": len(off), "relevant_other": len(keep)}
+
+
+GLOSSARY_PROMPT = """첨부한 강의자료에서 이 과목 용어집에 넣을 전공 용어를 고르세요.
+용어집은 두 곳에 쓰입니다.
+1. 음성 인식 힌트: 수업 중에 잘못 알아듣기 쉬운 용어를 바르게 받아쓰게 합니다.
+2. 노트 정리: 용어를 정확한 표기로 씁니다.
+
+고르는 기준:
+- 이 자료의 핵심 전공 용어, 약어, 고유명사(알고리즘·사람·시스템 이름), 발음이 헷갈리기 쉬운 영어 용어.
+- 일상어나 너무 일반적인 단어(예: 시스템, 데이터, 방법)는 고르지 않습니다.
+- <기존 용어집>에 이미 있는 용어는 고르지 않습니다.
+- 많아야 100개. 이 자료에서 중요한 용어부터 순서대로.
+{form}"""
+
+_GLOSSARY_FORM = {
+    "ko": "- 표기: 한국어로 부르는 용어는 `한국어(English)`, 보통 영어로 부르는 용어나 약어는 영어 그대로. 예: `세마포어(semaphore)`, `TLB`, `fork()`",
+    "en": "- 표기: 영어 원문 그대로. 예: `semaphore`, `TLB`, `fork()`",
+}
+
+GLOSSARY_SCHEMA = {
+    "type": "object",
+    "properties": {"terms": {"type": "array", "items": {"type": "string"}}},
+    "required": ["terms"],
+    "additionalProperties": False,
+}
+
+
+def glossary_items(text: str) -> list[str]:
+    return [t.strip() for t in re.split(r"[,\n]", text or "") if t.strip()]
+
+
+def merge_glossary(existing: str, new: list[str]) -> tuple[str, int]:
+    """Append terms not already present. The speech recognizer keeps only the end of a long
+    prompt, so the newest deck's terms go last."""
+    items = glossary_items(existing)
+    seen = {re.sub(r"\s+", "", t).lower() for t in items}
+    added = 0
+    for t in new:
+        t = t.strip().strip(",")
+        k = re.sub(r"\s+", "", t).lower()
+        if t and k not in seen:
+            items.append(t)
+            seen.add(k)
+            added += 1
+    return ", ".join(items), added
+
+
+def glossary_terms(course: dict, pdf: Path) -> list[str]:
+    """New glossary terms from one lecture PDF."""
+    model = settings_store.load()["models"]["summary"]
+    data = base64.standard_b64encode(pdf.read_bytes()).decode()
+    content = [
+        {"type": "document", "title": pdf.name,
+         "source": {"type": "base64", "media_type": "application/pdf", "data": data}},
+        {"type": "text", "text": f"<과목>{course['name']}</과목>\n<기존 용어집>\n{course['glossary'] or '없음'}\n</기존 용어집>\n\n"
+                                 + GLOSSARY_PROMPT.format(form=_GLOSSARY_FORM.get(course["language"], _GLOSSARY_FORM["ko"]))},
+    ]
+    result, msg = _json_call(model, content, GLOSSARY_SCHEMA, max_tokens=8000)
+    log.info("glossary %s: %d terms, cost $%.4f", pdf.name, len(result["terms"]), _cost(model, msg.usage))
+    return result["terms"][:100]
 
 
 def translate_segment(segment_id: int) -> str:

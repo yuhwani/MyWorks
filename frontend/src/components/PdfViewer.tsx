@@ -13,7 +13,8 @@ interface Props {
 }
 
 /**
- * One page at a time, fitted to the panel. ← → / PageUp PageDown turn pages.
+ * One page at a time, fitted to the panel. ← → / PageUp PageDown turn pages; in fullscreen, so do
+ * taps on the left and right of the slide.
  * Works inside a popup window too (listens on the window that owns the element).
  */
 export function PdfViewer({ url, page, onPage, label }: Props) {
@@ -22,7 +23,29 @@ export function PdfViewer({ url, page, onPage, label }: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const root = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useState(false);
   const total = doc?.numPages ?? 0;
+
+  // Slides only, filling the screen. Uses the browser's fullscreen where allowed; otherwise (or if
+  // refused) the viewer still covers the whole window.
+  const toggleFull = () => {
+    const d = root.current?.ownerDocument;
+    if (full) {
+      if (d?.fullscreenElement) void d.exitFullscreen().catch(() => undefined);
+      setFull(false);
+    } else {
+      setFull(true);
+      root.current?.requestFullscreen?.().catch(() => undefined);
+    }
+  };
+  useEffect(() => {
+    const d = root.current?.ownerDocument;
+    if (!d) return;
+    const onChange = () => { if (!d.fullscreenElement) setFull(false); };
+    d.addEventListener("fullscreenchange", onChange);
+    return () => d.removeEventListener("fullscreenchange", onChange);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -101,6 +124,8 @@ export function PdfViewer({ url, page, onPage, label }: Props) {
       } else if (["ArrowLeft", "PageUp", "ArrowUp"].includes(e.key)) {
         e.preventDefault();
         if (page > 1) onPage(page - 1, total);
+      } else if (e.key === "Escape") {
+        setFull(false);
       }
     };
     win.addEventListener("keydown", onKey);
@@ -108,9 +133,15 @@ export function PdfViewer({ url, page, onPage, label }: Props) {
   }, [page, total, onPage]);
 
   return (
-    <div className="pdf">
+    <div className={`pdf${full ? " full" : ""}`} ref={root}>
       <div className="pdf-stage" ref={wrap}>
         {err ? <div className="error-text">{err}</div> : <canvas ref={canvas} />}
+        {full && total > 0 && (
+          <>
+            <button className="pdf-tap prev" aria-label="이전 페이지" disabled={page <= 1} onClick={() => onPage(page - 1, total)} />
+            <button className="pdf-tap next" aria-label="다음 페이지" disabled={page >= total} onClick={() => onPage(page + 1, total)} />
+          </>
+        )}
       </div>
       <div className="pdf-bar">
         <button className="btn tiny" disabled={page <= 1} onClick={() => onPage(page - 1, total)}><Icon name="chevronLeft" size={14} /> 이전</button>
@@ -124,6 +155,9 @@ export function PdfViewer({ url, page, onPage, label }: Props) {
         </span>
         <span className="slide-chip">[ {label(page)} ]</span>
         <button className="btn tiny" disabled={!total || page >= total} onClick={() => onPage(page + 1, total)}>다음 <Icon name="chevronRight" size={14} /></button>
+        <button className="btn tiny pdf-full-btn" onClick={toggleFull} title={full ? "전체화면 끝내기 (Esc)" : "강의자료만 크게 보기"}>
+          <Icon name={full ? "shrink" : "expand"} size={14} /> {full ? "전체화면 끝" : "전체화면"}
+        </button>
       </div>
     </div>
   );

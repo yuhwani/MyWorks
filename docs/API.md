@@ -72,13 +72,17 @@ interface Settings {
 | PATCH | `/api/courses/{id}` | `Partial<Course>` | `Course` (이름을 바꾸면 디스크 폴더도 옮김) |
 | DELETE | `/api/courses/{id}` | | 폴더와 안의 녹음·요약·노트 전부 삭제 (녹음·작업 중이면 409) |
 | GET | `/api/courses/{id}/folder-materials` | | `Material[]` (연결된 로컬 폴더의 PDF·PPT) |
+| GET | `/api/courses/{id}/materials` | | `{files: Material[], job: Job \| null}`. 과목에 올린 자료(`origin: "library"`, 최신순) + 연결된 자료 폴더의 파일. `job`은 용어집 작업 (진행 중인 것, 없으면 마지막 것) |
+| POST | `/api/courses/{id}/materials` | multipart `file` (pdf, ppt, pptx, odp) | `{material: Material, job: Job \| null}`. `DATA_DIR/<과목>/_materials/`에 저장 (PPT는 PDF로 변환). API 키가 있으면 Claude가 자료에서 전공 용어를 골라 과목 용어집 끝에 덧붙임 (`job`) |
+| POST | `/api/courses/{id}/materials/{name}/glossary` | | `Job`. 올려 둔 자료에서 용어를 다시 골라 용어집에 덧붙임 |
+| DELETE | `/api/courses/{id}/materials/{name}` | | 올린 자료 삭제. 이미 녹음에 쓴 사본과 용어집은 그대로 |
 | GET | `/api/sessions` | `?course_id=` | `SessionSummary[]` (최신순) |
 | POST | `/api/sessions` | `{course_id, date, language, source}` | `SessionSummary` (폴더 생성, status=recording) |
 | GET | `/api/sessions/{id}` | | `SessionDetail` |
 | POST | `/api/sessions/{id}/stop` | | `SessionSummary` (정밀 받아쓰기 작업이 자동으로 큐에 들어감) |
 | POST | `/api/sessions/{id}/bookmarks` | `{at_ms, note}` | `Bookmark` |
 | POST | `/api/sessions/{id}/deck` | multipart `file` (pdf, ppt, pptx, odp), `prefix?` | `SessionSummary`. prefix를 안 주면 파일 이름의 첫 숫자 |
-| POST | `/api/sessions/{id}/deck/link` | `{name, prefix?}` (과목 자료 폴더의 파일) | `SessionSummary` |
+| POST | `/api/sessions/{id}/deck/link` | `{name, prefix?}` (과목에 올린 자료, 없으면 과목 자료 폴더의 파일) | `SessionSummary` |
 | PATCH | `/api/sessions/{id}/deck` | `{prefix}` | `SessionSummary` (이후 넘기는 페이지부터 적용) |
 | GET | `/api/sessions/{id}/deck?f=` | | PDF (`f`: 이 수업에서 쓴 다른 PDF 이름, 없으면 지금 자료) |
 | POST | `/api/sessions/{id}/deck/switch` | `{name}` | `SessionSummary` (이 수업에서 이미 쓴 자료로 되돌림, 챕터 표시는 파일 이름에서) |

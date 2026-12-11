@@ -23,6 +23,11 @@ def session_dir(course_name: str, date: str, seq: int) -> Path:
     return DATA_DIR / safe_name(course_name) / folder
 
 
+def course_library(course_name: str) -> Path:
+    """Lecture materials uploaded to a course (PDFs; PPTs are converted on upload)."""
+    return DATA_DIR / safe_name(course_name) / "_materials"
+
+
 def fmt_ts(ms: int) -> str:
     s = ms // 1000
     return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"

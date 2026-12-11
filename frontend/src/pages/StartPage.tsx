@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, fmtTime, today } from "../api/client";
-import type { Course, Lang, SessionSummary } from "../api/types";
+import type { Course, CourseMaterials, Job, Lang, Material, SessionSummary } from "../api/types";
 import { canShareTab, ensureMicPermission, listMics, micBlockedReason, type CaptureSource } from "../audio/capture";
 import { recorder } from "../audio/recorder";
 import { preopenPopout } from "../components/Popout";
@@ -157,6 +157,7 @@ function FolderView({ folder, recording, onChanged, onDeleted }: {
 }) {
   const nav = useNavigate();
   const { data: sessions } = useLoad(() => api.sessions(folder.id), [folder.id]);
+  const materials = useLoad(() => api.courseMaterials(folder.id), [folder.id], (d) => jobRunning(d.job));
   const [renaming, setRenaming] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -199,7 +200,9 @@ function FolderView({ folder, recording, onChanged, onDeleted }: {
       {err && <div className="banner error">{err}</div>}
 
       <div className="folder-layout">
-        <NewRecording folder={folder} disabled={recording} />
+        <NewRecording folder={folder} disabled={recording} files={materials.data?.files ?? []} />
+        <div className="stack">
+        <MaterialsCard folder={folder} data={materials.data} reload={materials.reload} onChanged={onChanged} />
         <section>
           <h2 className="list-group-title">이 폴더의 녹음 <span className="muted small">{sessions?.length ?? 0}개</span></h2>
           {sessions && sessions.length === 0 && <div className="card empty">아직 녹음이 없습니다. 왼쪽에서 녹음을 시작하세요.</div>}
@@ -225,14 +228,130 @@ function FolderView({ folder, recording, onChanged, onDeleted }: {
             </div>
           )}
         </section>
+        </div>
       </div>
     </>
   );
 }
 
+const jobRunning = (j: Job | null | undefined) => j?.status === "queued" || j?.status === "running";
+const fmtSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1e3))}KB`);
+
+/** Decks uploaded to the course (kept on the desktop) and the course glossary picked from them. */
+function MaterialsCard({ folder, data, reload, onChanged }: {
+  folder: Course; data: CourseMaterials | null; reload: () => void; onChanged: () => void;
+}) {
+  const { data: settings } = useLoad(api.settings, []);
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [glossary, setGlossary] = useState(folder.glossary);
+  const [savingG, setSavingG] = useState(false);
+  const files = data?.files ?? [];
+  const job = data?.job ?? null;
+  const running = jobRunning(job);
+
+  // A finished glossary job changed the course: reload it, and show the new glossary unless it is being edited.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) onChanged();
+    wasRunning.current = running;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running]);
+  const shownGlossary = useRef(folder.glossary);
+  useEffect(() => {
+    setGlossary((g) => (g === shownGlossary.current ? folder.glossary : g));
+    shownGlossary.current = folder.glossary;
+  }, [folder.glossary]);
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setErr(null);
+    try {
+      await fn();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    reload();
+  };
+
+  const upload = async (list: File[]) => {
+    setErr(null);
+    for (const f of list) {
+      setUploading(f.name);
+      try {
+        await api.uploadMaterial(folder.id, f);
+      } catch (e) {
+        setErr(`${f.name}: ${(e as Error).message}`);
+      }
+    }
+    setUploading(null);
+    reload();
+  };
+  const drop = useDeckDrop((f) => void upload([f]), (name) => setErr(`${name}: PDF 또는 PPT 파일만 올릴 수 있습니다.`));
+
+  const saveGlossary = async () => {
+    setSavingG(true);
+    await act(() => api.patchCourse(folder.id, { glossary }));
+    setSavingG(false);
+    onChanged();
+  };
+
+  return (
+    <section className="card stack-sm">
+      <h2 className="list-group-title">수업 자료 <span className="muted small">{files.length}개</span></h2>
+      <label className={`drop${drop.over ? " over" : ""}${uploading ? " busy" : ""}`} {...drop.handlers}>
+        <input type="file" accept={DECK_ACCEPT} multiple disabled={!!uploading}
+          onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; if (fs.length) void upload(fs); }} />
+        {uploading ? <><Icon name="file" /> {uploading} 올리는 중…</> : <><Icon name="plus" /> PDF·PPT 올리기 (여러 개 가능)</>}
+      </label>
+      {err && <div className="error-text">{err}</div>}
+      {files.length > 0 && (
+        <ul className="mat-list">
+          {files.map((f) => (
+            <li key={`${f.origin}:${f.name}`}>
+              <Icon name="file" size={14} />
+              <span className="mat-name" title={f.name}>{f.name}</span>
+              <span className="muted small nowrap">{fmtSize(f.size)}</span>
+              {f.origin === "library" ? (
+                <span className="row nowrap">
+                  {settings?.anthropic_key_set && (
+                    <button className="btn tiny ghost" disabled={running} title="이 자료에서 용어를 다시 골라 용어집에 넣기"
+                      onClick={() => act(() => api.materialGlossary(folder.id, f.name))}><Icon name="sparkles" size={14} /></button>
+                  )}
+                  <button className="btn tiny ghost" title="삭제 (이미 녹음에 쓴 자료는 그 녹음에 남습니다)"
+                    onClick={() => confirm(`'${f.name}'을(를) 수업 자료에서 지울까요?`) && act(() => api.deleteMaterial(folder.id, f.name))}>
+                    <Icon name="trash" size={14} /></button>
+                </span>
+              ) : <span className="muted small nowrap">자료 폴더</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <small className="muted">녹음을 시작할 때 여기 있는 자료를 골라서 볼 수 있습니다. 파일은 데스크톱의 데이터 폴더에 저장됩니다.</small>
+
+      <h3 className="mat-sub">용어집</h3>
+      {job && (
+        <div className={job.status === "error" ? "error-text" : "muted small"}>
+          {running ? "용어 정리 중… " : ""}{job.message}
+        </div>
+      )}
+      {settings && !settings.anthropic_key_set && (
+        <small className="muted">설정에서 Claude API 키를 등록하면 자료를 올릴 때 전공 용어를 자동으로 골라 여기에 넣습니다.</small>
+      )}
+      <textarea rows={4} value={glossary} onChange={(e) => setGlossary(e.target.value)}
+        placeholder="이 과목에 자주 나오는 전공 용어를 쉼표로 구분해서 (예: 세마포어(semaphore), 교착 상태(deadlock), TLB)" />
+      <div className="row">
+        <small className="muted">받아쓰기 정확도를 높이고 노트의 용어 표기에 쓰입니다. 받아쓰기에는 길이 제한 때문에 뒤쪽(최근에 넣은) 용어가 우선 쓰입니다.</small>
+        <span className="spacer" />
+        <button className="btn tiny primary nowrap" disabled={glossary === folder.glossary || savingG} onClick={saveGlossary}>
+          {savingG ? "저장 중…" : "용어집 저장"}</button>
+      </div>
+    </section>
+  );
+}
+
 const Mark = ({ on }: { on: boolean }) => <td className="c">{on ? <span className="mark-on"><Icon name="check" size={14} /></span> : <span className="doc-off">-</span>}</td>;
 
-function NewRecording({ folder, disabled }: { folder: Course; disabled: boolean }) {
+function NewRecording({ folder, disabled, files }: { folder: Course; disabled: boolean; files: Material[] }) {
   const nav = useNavigate();
   const [date, setDate] = useState(today());
   const [lang, setLang] = useState<Lang>(folder.language);
@@ -241,8 +360,6 @@ function NewRecording({ folder, disabled }: { folder: Course; disabled: boolean 
   const [micId, setMicId] = useState<string>("");
   const [deckFile, setDeckFile] = useState<File | null>(null);
   const [deckFolderName, setDeckFolderName] = useState("");
-  const { data: folderFiles } = useLoad(() => (folder.materials_subdir ? api.folderMaterials(folder.id) : Promise.resolve([])),
-    [folder.id, folder.materials_subdir]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const deckDrop = useDeckDrop((f) => { setDeckFile(f); setDeckFolderName(""); setErr(null); },
@@ -343,17 +460,17 @@ function NewRecording({ folder, disabled }: { folder: Course; disabled: boolean 
       )}
       <div className="field">
         <span>강의자료 불러오기 <small>(선택)</small></span>
+        {files.length > 0 && (
+          <select value={deckFolderName} onChange={(e) => { setDeckFolderName(e.target.value); setDeckFile(null); }}>
+            <option value="">수업 자료에서 고르기…</option>
+            {files.map((f) => <option key={`${f.origin}:${f.name}`} value={f.name}>{f.name}</option>)}
+          </select>
+        )}
         <label className={`drop${deckDrop.over ? " over" : ""}`} {...deckDrop.handlers}>
           <input type="file" accept={DECK_ACCEPT}
             onChange={(e) => { setDeckFile(e.target.files?.[0] ?? null); setDeckFolderName(""); }} />
-          {deckFile ? <><Icon name="file" /> {deckFile.name}</> : "PDF·PPT 파일을 여기로 끌어다 놓거나 눌러서 선택"}
+          {deckFile ? <><Icon name="file" /> {deckFile.name}</> : files.length > 0 ? "또는 다른 파일을 끌어다 놓거나 눌러서 선택" : "PDF·PPT 파일을 여기로 끌어다 놓거나 눌러서 선택"}
         </label>
-        {folderFiles && folderFiles.length > 0 && (
-          <select value={deckFolderName} onChange={(e) => { setDeckFolderName(e.target.value); setDeckFile(null); }}>
-            <option value="">과목 자료 폴더에서 고르기…</option>
-            {folderFiles.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}
-          </select>
-        )}
         <small>불러오면 왼쪽에 자료, 오른쪽에 자막이 나오고, 넘기는 페이지가 [ 7-12 ]처럼 자막에 함께 저장됩니다.
           파일 이름의 숫자(예: Chapter7.pdf → 7)가 챕터 표시가 되며, 녹음 화면에서 바꿀 수 있습니다. 없어도 녹음은 됩니다.</small>
       </div>

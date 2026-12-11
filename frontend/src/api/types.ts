@@ -71,7 +71,12 @@ export interface Bookmark {
 export interface Material {
   name: string;
   size: number;
-  origin: "upload" | "folder";
+  origin: "upload" | "folder" | "library";   // library: uploaded to the course
+}
+
+export interface CourseMaterials {
+  files: Material[];
+  job: Job | null;   // glossary from the latest upload
 }
 
 export interface AiOutput {

@@ -5,6 +5,7 @@ import mimetypes
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -167,6 +168,86 @@ def folder_materials(cid: int):
     return [{"name": f.name, "size": f.stat().st_size, "origin": "folder"} for f in files]
 
 
+# --------------------------------------------------------------------------- course materials (uploaded)
+
+_glossary_lock = threading.Lock()
+
+
+def _course_or_404(cid: int) -> dict:
+    c = db.one("SELECT * FROM courses WHERE id=?", (cid,))
+    if not c:
+        raise HTTPException(404, "폴더가 없습니다")
+    return c
+
+
+def _library_file(c: dict, name: str) -> Path | None:
+    lib = storage.course_library(c["name"]).resolve()
+    p = (lib / name).resolve()
+    return p if p.parent == lib and p.is_file() and p.suffix.lower() == ".pdf" else None
+
+
+@app.get("/api/courses/{cid}/materials")
+def course_materials(cid: int):
+    """Decks uploaded to the course (newest first), then files of its linked materials folder."""
+    c = _course_or_404(cid)
+    lib = storage.course_library(c["name"])
+    files = sorted(lib.glob("*.pdf"), key=lambda f: f.stat().st_mtime, reverse=True) if lib.exists() else []
+    out = [{"name": f.name, "size": f.stat().st_size, "origin": "library"} for f in files]
+    if c["materials_subdir"]:
+        names = {m["name"] for m in out}
+        out += [m for m in folder_materials(cid) if m["name"] not in names]
+    return {"files": out, "job": jobs.course_task(cid)}
+
+
+def _queue_glossary(cid: int, pdf: Path) -> dict:
+    def work(job):
+        job["message"] = f"{pdf.name}에서 용어 고르는 중"
+        with _glossary_lock:  # two uploads in a row must not overwrite each other's terms
+            c = _course_or_404(cid)
+            terms = ai.glossary_terms(c, pdf)
+            merged, added = ai.merge_glossary(db.one("SELECT glossary FROM courses WHERE id=?", (cid,))["glossary"], terms)
+            db.execute("UPDATE courses SET glossary=? WHERE id=?", (merged, cid))
+        return f"{pdf.name}: 새 용어 {added}개를 용어집에 넣었습니다" if added else f"{pdf.name}: 새로 넣을 용어가 없습니다"
+    return jobs.submit_course("glossary", cid, work)
+
+
+@app.post("/api/courses/{cid}/materials")
+def upload_material(cid: int, file: UploadFile = File(...)):
+    """Save a deck to the course (PPT -> PDF) and, with an API key, add its terms to the glossary."""
+    c = _course_or_404(cid)
+    name = storage.safe_name(Path(file.filename or "material.pdf").name)
+    if Path(name).suffix.lower() not in DECK_EXT:
+        raise HTTPException(400, "PDF 또는 PPT 파일만 올릴 수 있습니다")
+    lib = storage.course_library(c["name"])
+    lib.mkdir(parents=True, exist_ok=True)
+    with open(lib / name, "wb") as dst:
+        shutil.copyfileobj(file.file, dst)
+    pdf = _to_pdf(lib / name)
+    job = _queue_glossary(cid, pdf) if settings_store.get_api_key() else None
+    return {"material": {"name": pdf.name, "size": pdf.stat().st_size, "origin": "library"}, "job": job}
+
+
+@app.post("/api/courses/{cid}/materials/{name}/glossary")
+def material_glossary(cid: int, name: str):
+    """Pick terms from an uploaded deck again (e.g. it was uploaded before the API key was set)."""
+    pdf = _library_file(_course_or_404(cid), name)
+    if not pdf:
+        raise HTTPException(404, "수업 자료에 없는 파일입니다")
+    if not settings_store.get_api_key():
+        raise HTTPException(400, "Claude API 키가 등록되지 않았습니다. 설정에서 등록하세요.")
+    return _queue_glossary(cid, pdf)
+
+
+@app.delete("/api/courses/{cid}/materials/{name}")
+def delete_material(cid: int, name: str):
+    """Remove an uploaded deck. Recordings that used it keep their own copy; glossary terms stay."""
+    pdf = _library_file(_course_or_404(cid), name)
+    if not pdf:
+        raise HTTPException(404, "수업 자료에 없는 파일입니다")
+    pdf.unlink()
+    return {"deleted": name}
+
+
 # --------------------------------------------------------------------------- sessions
 
 SESSION_COLS = ("s.id, s.course_id, c.name AS course_name, s.date, s.seq, s.language, s.source, s.status, "
@@ -275,22 +356,29 @@ def _deck_prefix(filename: str) -> str:
     return m.group(1) if m else ""
 
 
+def _to_pdf(src: Path) -> Path:
+    """PPT/ODP -> PDF next to it (the PPT is removed); a PDF is returned as is."""
+    if src.suffix.lower() == ".pdf":
+        return src
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        src.unlink(missing_ok=True)
+        raise HTTPException(400, "PPT 변환 도구가 없습니다. PDF로 저장해서 불러오세요.")
+    try:
+        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(src.parent), str(src)],
+                       check=True, timeout=300, capture_output=True)
+    except (subprocess.SubprocessError, OSError):
+        pass
+    src.unlink(missing_ok=True)  # keep only the PDF (the copy Claude and the viewer use)
+    pdf = src.with_suffix(".pdf")
+    if not pdf.exists():
+        raise HTTPException(400, "PPT를 PDF로 바꾸지 못했습니다. PDF로 저장해서 불러오세요.")
+    return pdf
+
+
 def _install_deck(sid: int, src: Path, prefix: str | None) -> dict:
     """src is already inside the session's materials/ folder. Converts PPT to PDF and records it."""
-    if src.suffix.lower() != ".pdf":
-        soffice = shutil.which("soffice") or shutil.which("libreoffice")
-        if not soffice:
-            raise HTTPException(400, "PPT 변환 도구가 없습니다. PDF로 저장해서 불러오세요.")
-        try:
-            subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(src.parent), str(src)],
-                           check=True, timeout=300, capture_output=True)
-        except (subprocess.SubprocessError, OSError):
-            raise HTTPException(400, "PPT를 PDF로 바꾸지 못했습니다. PDF로 저장해서 불러오세요.")
-        pdf = src.with_suffix(".pdf")
-        if not pdf.exists():
-            raise HTTPException(400, "PPT를 PDF로 바꾸지 못했습니다. PDF로 저장해서 불러오세요.")
-        src.unlink(missing_ok=True)  # keep only the PDF (the copy Claude and the viewer use)
-        src = pdf
+    src = _to_pdf(src)
     prefix = _deck_prefix(src.name) if prefix is None else prefix.strip()[:10]
     db.execute("UPDATE sessions SET deck=?, deck_prefix=? WHERE id=?", (src.name, prefix, sid))
     return _summary(sid)
@@ -323,15 +411,18 @@ class DeckLinkIn(BaseModel):
 
 @app.post("/api/sessions/{sid}/deck/link")
 def link_deck(sid: int, body: DeckLinkIn):
-    """Use a file from the course's materials folder (copied; the original is never modified)."""
-    s = storage.session_row(sid)
+    """Use a file uploaded to the course, or from its linked materials folder (copied; the original
+    is never modified)."""
+    s = _session_or_404(sid)
     c = db.one("SELECT * FROM courses WHERE id=?", (s["course_id"],))
-    if not c["materials_subdir"]:
-        raise HTTPException(400, "과목에 자료 폴더가 연결되지 않았습니다")
-    folder = _materials_folder(c["materials_subdir"])
-    src = (folder / body.name).resolve()
-    if src.parent != folder or not src.is_file() or src.suffix.lower() not in DECK_EXT:
-        raise HTTPException(400, f"잘못된 파일: {body.name}")
+    src = _library_file(c, body.name)
+    if not src:
+        if not c["materials_subdir"]:
+            raise HTTPException(400, f"수업 자료에 없는 파일입니다: {body.name}")
+        folder = _materials_folder(c["materials_subdir"])
+        src = (folder / body.name).resolve()
+        if src.parent != folder or not src.is_file() or src.suffix.lower() not in DECK_EXT:
+            raise HTTPException(400, f"잘못된 파일: {body.name}")
     mdir = Path(s["dir"]) / "materials"
     mdir.mkdir(exist_ok=True)
     shutil.copy2(src, mdir / src.name)
