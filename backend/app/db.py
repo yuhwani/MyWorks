@@ -2,15 +2,12 @@
 import sqlite3
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
-from .config import DATA_DIR
+from .accounts import account_dir
 
-_DB_PATH = DATA_DIR / "app.db"
 _lock = threading.RLock()
-_conn = sqlite3.connect(_DB_PATH, check_same_thread=False, isolation_level=None)
-_conn.row_factory = sqlite3.Row
-_conn.execute("PRAGMA journal_mode=WAL")
-_conn.execute("PRAGMA foreign_keys=ON")
+_connections: dict[Path, sqlite3.Connection] = {}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courses (
@@ -18,7 +15,19 @@ CREATE TABLE IF NOT EXISTS courses (
   name TEXT NOT NULL UNIQUE,
   language TEXT NOT NULL DEFAULT 'ko',
   glossary TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
   materials_subdir TEXT
+);
+CREATE TABLE IF NOT EXISTS syllabi (
+  course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, content BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notebooks (
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  document TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY(course_id, document)
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id INTEGER PRIMARY KEY,
@@ -33,6 +42,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   started_at TEXT NOT NULL,
   ended_at TEXT,
   UNIQUE(course_id, date, seq)
+);
+CREATE TABLE IF NOT EXISTS deck_links (
+  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  source_course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  source_name TEXT NOT NULL,
+  PRIMARY KEY(session_id,filename)
 );
 CREATE TABLE IF NOT EXISTS segments (
   id INTEGER PRIMARY KEY,
@@ -63,25 +79,47 @@ CREATE TABLE IF NOT EXISTS slide_marks (
 );
 CREATE INDEX IF NOT EXISTS idx_slide_marks_session ON slide_marks(session_id, at_ms);
 """
-_conn.executescript(SCHEMA)
 
-# Columns added after the first release (SQLite has no ADD COLUMN IF NOT EXISTS).
-for _sql in ("ALTER TABLE sessions ADD COLUMN deck TEXT",            # PDF file name in materials/
-             "ALTER TABLE sessions ADD COLUMN deck_prefix TEXT",     # e.g. "7" -> labels "7-12"
-             "ALTER TABLE sessions ADD COLUMN original_deleted INTEGER NOT NULL DEFAULT 0",
-             # refined segments: who spoke, and whether the line is hidden from the transcript/notes
-             "ALTER TABLE segments ADD COLUMN speaker TEXT NOT NULL DEFAULT 'lecturer'",   # lecturer | other
-             "ALTER TABLE segments ADD COLUMN excluded TEXT",        # NULL | other_speaker | off_topic | manual
-             "ALTER TABLE segments ADD COLUMN excluded_note TEXT"):  # why (from Claude for off_topic)
-    try:
-        _conn.execute(_sql)
-    except sqlite3.OperationalError:
-        pass
+
+def _connection():
+    root = account_dir()
+    if root not in _connections:
+        root.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(root / "app.db", check_same_thread=False, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(SCHEMA)
+
+        # Columns added after the first release (SQLite has no ADD COLUMN IF NOT EXISTS).
+        for _sql in ("ALTER TABLE slide_marks ADD COLUMN deck TEXT",
+                     "ALTER TABLE slide_marks ADD COLUMN note_id TEXT",
+                     "ALTER TABLE courses ADD COLUMN parent_id INTEGER REFERENCES courses(id) ON DELETE RESTRICT",
+                     "ALTER TABLE courses ADD COLUMN folder_title TEXT",
+                     "ALTER TABLE courses ADD COLUMN materials_subdir TEXT",
+                     "ALTER TABLE courses ADD COLUMN material_order TEXT NOT NULL DEFAULT '[]'",
+                     "ALTER TABLE sessions ADD COLUMN deck_order TEXT NOT NULL DEFAULT '[]'",
+                     "ALTER TABLE courses ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+                     "ALTER TABLE sessions ADD COLUMN deck TEXT",            # PDF file name in materials/
+                     "ALTER TABLE sessions ADD COLUMN deck_prefix TEXT",     # e.g. "7" -> labels "7-12"
+                     "ALTER TABLE sessions ADD COLUMN original_deleted INTEGER NOT NULL DEFAULT 0",
+                     # refined segments: who spoke, and whether the line is hidden from the transcript/notes
+                     "ALTER TABLE segments ADD COLUMN speaker TEXT NOT NULL DEFAULT 'lecturer'",   # lecturer | other
+                     "ALTER TABLE segments ADD COLUMN excluded TEXT",        # NULL | other_speaker | off_topic | manual
+                     "ALTER TABLE segments ADD COLUMN excluded_note TEXT"):  # why (from Claude for off_topic)
+            try:
+                conn.execute(_sql)
+            except sqlite3.OperationalError:
+                pass
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS sibling_names ON courses(parent_id, folder_title)")
+        _connections[root] = conn
+    return _connections[root]
 
 
 @contextmanager
 def tx():
     with _lock:
+        _conn = _connection()
         _conn.execute("BEGIN")
         try:
             yield _conn
@@ -93,6 +131,7 @@ def tx():
 
 def query(sql: str, args=()) -> list[dict]:
     with _lock:
+        _conn = _connection()
         return [dict(r) for r in _conn.execute(sql, args).fetchall()]
 
 
@@ -103,5 +142,6 @@ def one(sql: str, args=()) -> dict | None:
 
 def execute(sql: str, args=()) -> int:
     with _lock:
+        _conn = _connection()
         cur = _conn.execute(sql, args)
         return cur.lastrowid

@@ -1,0 +1,18 @@
+.uv-publish{color-scheme:light;color:#192c32;background:white;width:min(92vw,500px);border:0;border-radius:20px;padding:24px;box-shadow:0 20px 70px #0003}
+.uv-publish::backdrop{background:#07141db3}
+.uv-publish h2{color:#152b33;font-size:21px;margin:0}
+.uv-publish p{color:#586b70;font-size:14px}
+.uv-publish [role=alert]{color:#993727;background:#fff1ec;border:0}
+.uv-publish fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:0;border:0;margin:0;min-width:0}
+.uv-publish label{font-size:14px;font-weight:600}
+.uv-publish input,.uv-publish textarea{display:block;background:#f6f8fa;color:#182e39;border:1px solid #d4dfe4;box-sizing:border-box;width:100%;border-radius:10px;padding:10px;margin-top:6px;font:inherit;font-weight:400}
+.uv-publish footer,.uv-publish fieldset div{display:flex;gap:10px}
+.uv-publish footer{justify-content:flex-end;margin-top:18px}
+.uv-publish button{background:#edf1f4;color:#213342;border:0;outline:0;border-radius:10px;padding:10px 18px;font:inherit;cursor:pointer}
+.uv-publish button[aria-pressed=true],.uv-publish button[type=submit]{background:#155b4b;color:white}
+.uv-publish button:focus-visible{outline:2px solid #5f82ee}
+.uv-publish button:disabled{opacity:.6}
+.uv-publish .uv-drop{border:1.5px dashed #c7d6d2;border-radius:12px;padding:12px;transition:border-color .15s,background .15s}
+.uv-publish .uv-drop small{display:block;color:#6b7f7a;font-weight:400;margin-top:6px}
+.uv-publish .uv-drop.over{border-color:#2f9e8f;background:#e9f7f4}
+.uv-publish .uv-drop.over small{color:#1d6e63;font-weight:700}

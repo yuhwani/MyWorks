@@ -17,6 +17,7 @@ bench/*.state.txt
 *.webm
 *.mkv
 *.sqlite
+*.sqlite3
 *.db
 *.db-wal
 *.db-shm

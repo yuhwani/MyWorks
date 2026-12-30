@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
+import { recordingHome } from "../routes";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, fmtTime } from "../api/client";
 import { AI_LABELS, SOURCE_LABELS, STATUS_LABELS, type AiKind, type SessionDetail } from "../api/types";
+import { RecordingMaterials } from "../components/RecordingMaterials";
 import { BackButton } from "../components/BackButton";
 import { NoteDoc } from "../components/NoteDoc";
 import { Transcript } from "../components/Transcript";
@@ -28,7 +30,7 @@ export function SessionDetailPage() {
   const rec = useRecorder();
   const liveWin = useLiveWindow();
   const { data: s, error: loadErr, reload, setData } = useLoad(() => api.session(id), [id], working, 3000);
-  const { data: settings } = useLoad(api.settings, []);
+  const { data: features } = useLoad(api.features, []);
   const { data: templates } = useLoad(api.templates, []);
   const [showHidden, setShowHidden] = useState(false);
   const [params] = useSearchParams();
@@ -76,7 +78,7 @@ export function SessionDetailPage() {
     setErr(null);
     try {
       const r = await api.deleteOriginal(id);
-      if ("removed" in r) nav("/sessions", { replace: true });
+      if ("removed" in r) nav(`${recordingHome}/sessions`, { replace: true });
       else reload();
     } catch (e) {
       setErr((e as Error).message);
@@ -85,7 +87,7 @@ export function SessionDetailPage() {
 
   const hiddenCount = s.segments.filter((x) => x.excluded).length;
   let elaborateHint = "";
-  if (!settings?.anthropic_key_set) elaborateHint = "설정에서 Claude API 키를 등록하세요";
+  if (!features?.claude_available) elaborateHint = "이 계정에서는 Claude 구체화를 사용할 수 없습니다";
   else if (transcribing) elaborateHint = "녹음과 받아쓰기가 끝나면 누를 수 있습니다";
 
   return (
@@ -126,11 +128,13 @@ export function SessionDetailPage() {
         ) : (
           <div className="banner">
             녹음이 멈춘 상태입니다 (녹음하던 창을 닫았거나 새로고침했습니다). 녹음 화면에서 이어서 녹음하거나 끝낼 수 있습니다.
-            <button className="btn tiny" onClick={() => nav(`/live/${id}`)}>녹음 화면 열기</button>
+            <button className="btn tiny" onClick={() => nav(`${recordingHome}/live/${id}`)}>녹음 화면 열기</button>
           </div>
         )
       )}
       {s.audio_available && !deleted && !recording && <audio ref={audio} controls src={`/api/sessions/${id}/audio`} className="player" />}
+
+      {!recording && <RecordingMaterials session={s} player={audio} />}
 
       <div className="doc-tabs">
         {TABS.map((t) => (
@@ -145,7 +149,7 @@ export function SessionDetailPage() {
         <>
           <div className="doc-actions">
             <button className="btn primary" onClick={elaborate}
-              disabled={s.elaborated || elaborating || deleted || transcribing || jobRunning || !settings?.anthropic_key_set}
+              disabled={s.elaborated || elaborating || deleted || transcribing || jobRunning || !features?.claude_available}
               title={elaborateHint}>
               {s.elaborated ? <><Icon name="check" /> 구체화 완료</> : elaborating ? "구체화 중…" : <><Icon name="sparkles" /> 구체화 시작</>}
             </button>

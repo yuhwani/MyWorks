@@ -18,6 +18,8 @@ import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
 from . import ai, config, db, jobs, settings_store, storage
+from .accounts import account_id, scoped
+from .auth import COOKIE, user_for
 from .config import SAMPLE_RATE
 from .stt import Engine, LangTracker, LiveEvent, LiveTranscriber, is_hallucination
 
@@ -31,12 +33,14 @@ LIVE_LOAD = {
 }
 
 log = logging.getLogger("live")
-_sessions: dict[int, "LiveSession"] = {}
+_sessions: dict[tuple[str, int], "LiveSession"] = {}
+_session_lock = asyncio.Lock()
 
 
 class LiveSession:
     def __init__(self, session: dict, loop: asyncio.AbstractEventLoop):
         self.id = session["id"]
+        self.key = (account_id.get(), self.id)
         self.dir = Path(session["dir"])
         self.loop = loop
         self.pcm_file = open(storage.pcm_path(self.dir), "ab")
@@ -44,19 +48,22 @@ class LiveSession:
         self.ws: WebSocket | None = None
         self.live_translate = False
         self.closed = False
+        self.course_id = session["course_id"]
+        self.prompt = session["glossary"]
+        self.prompt_count = len(ai.glossary_items(self.prompt))
         self.marks = storage.slide_marks(self.id)
         self.reviewer = Reviewer(self, session["language"], session["glossary"]) if config.STT_LIVE_REVIEW else None
 
         def transcriber_done():  # every sentence is out: stop the reviewer, then let the final pass start
             if self.reviewer:
                 self.reviewer.close()
-            jobs.live_sessions.discard(self.id)
+            jobs.live_sessions.discard(self.key)
 
         # The load setting is about a laptop's fans; on a GPU the accurate config values always apply.
         load = {} if config.GPU else LIVE_LOAD.get(settings_store.load().get("live_load"), {})
-        self.transcriber = LiveTranscriber(session["language"], self._on_event, prompt=session["glossary"],
-                                           start_sample=self.received_bytes // 2, on_done=transcriber_done, **load)
-        jobs.live_sessions.add(self.id)
+        self.transcriber = LiveTranscriber(session["language"], scoped(self._on_event), prompt=session["glossary"],
+                                           start_sample=self.received_bytes // 2, on_done=scoped(transcriber_done), **load)
+        jobs.live_sessions.add(self.key)
 
     @property
     def received_ms(self) -> int:
@@ -72,11 +79,22 @@ class LiveSession:
         self.received_bytes += len(data)
         self.transcriber.feed(data)
 
-    def set_slide(self, page: int, label: str):
+    def refresh_glossary(self):
+        prompt = storage.course_prompt(self.course_id)
+        if prompt == self.prompt:
+            return
+        self.transcriber.prompt = prompt
+        if self.reviewer:
+            self.reviewer.glossary = prompt
+        self.prompt = prompt
+        self.prompt_count = len(ai.glossary_items(prompt))
+
+    def set_slide(self, page: int, label: str, deck: str | None = None, note_id: str | None = None):
         """The student turned to `page`. Recorded at the current audio position."""
         label = str(label)[:40]
         at = self.received_ms
-        db.execute("INSERT INTO slide_marks(session_id, at_ms, page, label) VALUES(?,?,?,?)", (self.id, at, int(page), label))
+        db.execute("INSERT INTO slide_marks(session_id, at_ms, page, label, deck, note_id) VALUES(?,?,?,?,?,?)",
+                   (self.id, at, int(page), label, str(deck)[:512] if deck else None, str(note_id)[:64] if note_id else None))
         self.marks = self.marks + [{"at_ms": at, "page": int(page), "label": label}]
 
     # --- events from the transcriber thread
@@ -92,7 +110,7 @@ class LiveSession:
         storage.append_live_line(self.dir, seg)
         self._send({"type": "final", "segment": seg})
         if self.live_translate and ev.lang != "ko":
-            threading.Thread(target=self._translate, args=(seg_id,), daemon=True).start()
+            threading.Thread(target=scoped(self._translate), args=(seg_id,), daemon=True).start()
         if self.reviewer:
             self.reviewer.add(seg)
 
@@ -145,7 +163,7 @@ class Reviewer:
         self.q: queue.Queue = queue.Queue()
         self.closed = False
         self.write_lock = threading.Lock()
-        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread = threading.Thread(target=scoped(self._run), daemon=True)
         self.thread.start()
 
     def add(self, seg: dict):
@@ -219,27 +237,29 @@ class Reviewer:
                    "source": "live", "slide": group[0]["slide"], "reviewed": True}
             self.live._send({"type": "revise", "remove": ids, "segment": seg})
             if self.live.live_translate and lang != "ko":
-                threading.Thread(target=self.live._translate, args=(seg_id,), daemon=True).start()
+                threading.Thread(target=scoped(self.live._translate), args=(seg_id,), daemon=True).start()
         except Exception:  # the live captions stay as they were
             log.exception("live review failed")
 
 
 async def handle(ws: WebSocket, session_id: int):
-    session = storage.session_row(session_id)
-    if not session or session["status"] != "recording":
-        await ws.close(code=4404, reason="not recording")
-        return
-    await ws.accept()
-    live = _sessions.get(session_id)
-    if live is None:
-        live = await asyncio.to_thread(LiveSession, session, asyncio.get_running_loop())
-        _sessions[session_id] = live
-    live.ws = ws
+    key = (account_id.get(), session_id)
+    async with _session_lock:
+        session = storage.session_row(session_id)
+        if not session or session["status"] != "recording":
+            await ws.close(code=4404, reason="not recording")
+            return
+        live = _sessions.get(key)
+        if live is None:
+            live = await asyncio.to_thread(LiveSession, session, asyncio.get_running_loop())
+            _sessions[key] = live
+        await ws.accept()
+        live.ws = ws
     status_task = asyncio.create_task(_status_loop(ws, live))
     try:
         while True:
             msg = await ws.receive()
-            if msg["type"] == "websocket.disconnect":
+            if msg["type"] == "websocket.disconnect" or live.ws is not ws:
                 break
             if msg.get("bytes") is not None:
                 live.write_audio(msg["bytes"])
@@ -250,7 +270,7 @@ async def handle(ws: WebSocket, session_id: int):
                 elif data.get("type") == "live_translate":
                     live.live_translate = bool(data.get("enabled"))
                 elif data.get("type") == "slide":
-                    live.set_slide(data.get("page", 0), data.get("label", ""))
+                    live.set_slide(data.get("page", 0), data.get("label", ""), data.get("deck"), data.get("note_id"))
                 elif data.get("type") == "pause":
                     live.transcriber.flush(live.reviewer.flush if live.reviewer else None)
                 elif data.get("type") == "finish":
@@ -269,19 +289,27 @@ async def _status_loop(ws: WebSocket, live: LiveSession):
     while True:
         await asyncio.sleep(2)
         try:
-            await ws.send_json({"type": "status", "received_ms": live.received_ms, "stt_lag_ms": live.transcriber.lag_ms})
+            if not await asyncio.to_thread(user_for, ws.cookies.get(COOKIE)):
+                if live.ws is ws:
+                    live.ws = None
+                await ws.close(code=4401)
+                return
+            await asyncio.to_thread(live.refresh_glossary)
+            await ws.send_json({"type": "status", "received_ms": live.received_ms, "stt_lag_ms": live.transcriber.lag_ms,
+                                "glossary_count": live.prompt_count})
         except Exception:
             return
 
 
 async def stop(session_id: int):
-    live = _sessions.pop(session_id, None)
-    if live:
-        await asyncio.to_thread(live.close)
-        duration = live.received_bytes / 2 / SAMPLE_RATE
-    else:
-        p = storage.pcm_path(Path(storage.session_row(session_id)["dir"]))
-        duration = p.stat().st_size / 2 / SAMPLE_RATE if p.exists() else 0
-    db.execute("UPDATE sessions SET status='recorded', ended_at=datetime('now','localtime'), duration_s=? WHERE id=?",
-               (duration, session_id))
-    jobs.queue_refine(session_id)
+    async with _session_lock:
+        live = _sessions.pop((account_id.get(), session_id), None)
+        if live:
+            await asyncio.to_thread(live.close)
+            duration = live.received_bytes / 2 / SAMPLE_RATE
+        else:
+            p = storage.pcm_path(Path(storage.session_row(session_id)["dir"]))
+            duration = p.stat().st_size / 2 / SAMPLE_RATE if p.exists() else 0
+        db.execute("UPDATE sessions SET status='recorded', ended_at=datetime('now','localtime'), duration_s=? WHERE id=?",
+                   (duration, session_id))
+        jobs.queue_refine(session_id)

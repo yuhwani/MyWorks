@@ -11,34 +11,38 @@ from typing import Callable
 
 from . import db, settings_store, storage, stt
 
+from .accounts import account_id, scoped
+
 log = logging.getLogger("jobs")
 
-_jobs: dict[str, dict] = {}
-_session_job: dict[int, str] = {}
+_jobs: dict[tuple[str, str], dict] = {}
+_session_job: dict[tuple[str, int], str] = {}
 _q: queue.Queue[tuple[str, Callable]] = queue.Queue()
-live_sessions: set[int] = set()   # maintained by live.py
+live_sessions: set[tuple[str, int]] = set()   # maintained by live.py
 
 
 def _new(kind: str, session_id: int) -> dict:
     job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "queued", "progress": 0.0, "message": "대기 중"}
-    _jobs[job["id"]] = job
-    _session_job[session_id] = job["id"]
+    _jobs[account_id.get(), job["id"]] = job
+    _session_job[account_id.get(), session_id] = job["id"]
     return job
 
 
 def get(job_id: str) -> dict | None:
-    return _jobs.get(job_id)
+    return _jobs.get((account_id.get(), job_id))
 
 
 def for_course(course_id: int) -> list[dict]:
     """Jobs of the course's sessions (any state)."""
     ids = {r["id"] for r in db.query("SELECT id FROM sessions WHERE course_id=?", (course_id,))}
-    return [_jobs[jid] for sid, jid in _session_job.items() if sid in ids and jid in _jobs]
+    owner = account_id.get()
+    return [_jobs[owner, jid] for (account, sid), jid in _session_job.copy().items()
+            if account == owner and sid in ids]
 
 
 def for_session(session_id: int) -> dict | None:
-    jid = _session_job.get(session_id)
-    return _jobs.get(jid) if jid else None
+    jid = _session_job.get((account_id.get(), session_id))
+    return get(jid) if jid else None
 
 
 def submit(kind: str, session_id: int, fn: Callable[[dict], None], heavy: bool = True) -> dict:
@@ -59,19 +63,19 @@ def submit(kind: str, session_id: int, fn: Callable[[dict], None], heavy: bool =
             if kind == "transcribe":
                 db.execute("UPDATE sessions SET status='error' WHERE id=?", (session_id,))
 
-    _q.put((job["id"], run))
+    _q.put((job["id"], scoped(run)))
     return job
 
 
-_course_jobs: dict[int, list[str]] = {}
+_course_jobs: dict[tuple[str, int], list[str]] = {}
 
 
 def submit_course(kind: str, course_id: int, fn: Callable[[dict], str]) -> dict:
     """Course-level work (e.g. glossary from an uploaded deck) on its own thread, so it never waits
     behind a refine pass held back by a live recording. fn returns the message shown when done."""
     job = {"id": uuid.uuid4().hex[:12], "kind": kind, "status": "queued", "progress": 0.0, "message": "대기 중"}
-    _jobs[job["id"]] = job
-    _course_jobs.setdefault(course_id, []).append(job["id"])
+    _jobs[account_id.get(), job["id"]] = job
+    _course_jobs.setdefault((account_id.get(), course_id), []).append(job["id"])
 
     def run():
         job["status"], job["message"] = "running", "처리 중"
@@ -82,13 +86,13 @@ def submit_course(kind: str, course_id: int, fn: Callable[[dict], str]) -> dict:
             log.exception("job %s failed", job["id"])
             job["status"], job["message"] = "error", str(e)
 
-    threading.Thread(target=run, daemon=True).start()
+    threading.Thread(target=scoped(run), daemon=True).start()
     return job
 
 
 def course_task(course_id: int) -> dict | None:
     """The course's running job if any, otherwise its latest one."""
-    js = [_jobs[i] for i in _course_jobs.get(course_id, []) if i in _jobs]
+    js = [get(i) for i in _course_jobs.get((account_id.get(), course_id), [])]
     return next((j for j in reversed(js) if j["status"] in ("queued", "running")), js[-1] if js else None)
 
 

@@ -13,6 +13,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from test_auth_client import credentials
+
 WAV, DECK, OUT = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 BASE = sys.argv[4] if len(sys.argv) > 4 else "http://localhost:8282"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -33,6 +35,12 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: print("page error:", e, flush=True))
 
     page.goto(BASE)
+    login = credentials()
+    page.get_by_label("아이디").fill(login["username"])
+    page.get_by_label("비밀번호").fill(login["password"])
+    page.get_by_role("button", name="로그인", exact=True).click()
+    page.get_by_role("link", name="프로그램").click()
+    page.get_by_role("link", name="ClassRecording").click()
     page.get_by_placeholder("과목 이름").fill("UI 점검")
     page.get_by_role("button", name="추가").click()
     page.locator('input[type="file"]').set_input_files(DECK)

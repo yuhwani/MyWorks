@@ -8,7 +8,8 @@ import numpy as np
 import soundfile as sf
 
 from . import db
-from .config import DATA_DIR, FFMPEG, SAMPLE_RATE
+from .accounts import account_dir
+from .config import FFMPEG, SAMPLE_RATE
 
 _BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -18,14 +19,18 @@ def safe_name(name: str) -> str:
     return cleaned or "untitled"
 
 
+def courses_dir() -> Path:
+    return account_dir() / "courses"
+
+
 def session_dir(course_name: str, date: str, seq: int) -> Path:
     folder = date if seq == 1 else f"{date}_{seq}"
-    return DATA_DIR / safe_name(course_name) / folder
+    return courses_dir() / safe_name(course_name) / folder
 
 
 def course_library(course_name: str) -> Path:
     """Lecture materials uploaded to a course (PDFs; PPTs are converted on upload)."""
-    return DATA_DIR / safe_name(course_name) / "_materials"
+    return courses_dir() / safe_name(course_name) / "_materials"
 
 
 def fmt_ts(ms: int) -> str:
@@ -34,7 +39,7 @@ def fmt_ts(ms: int) -> str:
 
 
 def slide_marks(session_id: int) -> list[dict]:
-    return db.query("SELECT at_ms, page, label FROM slide_marks WHERE session_id=? ORDER BY at_ms, id", (session_id,))
+    return db.query("SELECT at_ms, page, label, deck, note_id FROM slide_marks WHERE session_id=? ORDER BY at_ms, id", (session_id,))
 
 
 def slide_at(marks: list[dict], start_ms: int, end_ms: int) -> str | None:
@@ -121,9 +126,36 @@ def load_wav(wav: Path) -> np.ndarray:
     return audio
 
 
+def course_path(cid: int) -> list[dict]:
+    """Root first. Only walk folders in the current account's database."""
+    return db.query("""WITH RECURSIVE trail(id,parent_id,title,glossary,depth) AS (
+        SELECT id,parent_id,COALESCE(folder_title,name),glossary,0 FROM courses WHERE id=?
+        UNION ALL
+        SELECT c.id,c.parent_id,COALESCE(c.folder_title,c.name),c.glossary,t.depth+1 FROM courses c
+        JOIN trail t ON c.id=t.parent_id)
+        SELECT * FROM trail ORDER BY depth DESC""", (cid,))
+
+
+def course_prompt(cid: int) -> str:
+    # Whisper gives priority to the tail of initial_prompt. Prefer the closest
+    # course and its latest terms when duplicates or long prompts occur.
+    terms = {}
+    for folder in course_path(cid):
+        for item in re.split(r"[,\n]", folder["glossary"] or ""):
+            word = item.strip()
+            if word:
+                key = "".join(word.split()).casefold()
+                terms.pop(key, None)
+                terms[key] = word
+    return ", ".join(terms.values())
+
+
 def session_row(session_id: int) -> dict | None:
-    return db.one("""SELECT s.*, c.name AS course_name, c.glossary AS glossary
-                     FROM sessions s JOIN courses c ON c.id = s.course_id WHERE s.id = ?""", (session_id,))
+    row = db.one("""SELECT s.*, COALESCE(c.folder_title,c.name) AS course_name
+                   FROM sessions s JOIN courses c ON c.id=s.course_id WHERE s.id=?""", (session_id,))
+    if row:
+        row["glossary"] = course_prompt(row["course_id"])
+    return row
 
 
 # Sessions with nothing in them: the original was deleted before any notes were made, or the

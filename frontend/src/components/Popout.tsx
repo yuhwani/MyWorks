@@ -20,9 +20,22 @@ export function preopenPopout(keep = false): Window | null {
 function copyStyles(w: Window) {
   w.document.head.querySelectorAll("link[rel=stylesheet], style").forEach((n) => n.remove());
   document.querySelectorAll('link[rel="stylesheet"], style').forEach((n) => {
-    const c = n.cloneNode(true) as HTMLElement;
-    if (n instanceof HTMLLinkElement) (c as HTMLLinkElement).href = n.href;
-    w.document.head.appendChild(c);
+    if (n instanceof HTMLLinkElement) {
+      // Reuse already-loaded app styles. A popup starts at about:blank and may
+      // not fetch cloned links before the fullscreen viewer measures its stage.
+      if (n.sheet && new URL(n.href).origin === location.origin) {
+        const style = w.document.createElement("style");
+        style.textContent = Array.from(n.sheet.cssRules, rule => rule.cssText).join("\n");
+        w.document.head.appendChild(style);
+        return;
+      }
+      const link = w.document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = n.href;
+      w.document.head.appendChild(link);
+    } else {
+      w.document.head.appendChild(n.cloneNode(true));
+    }
   });
 }
 

@@ -83,7 +83,8 @@ function Publish-Tailnet {
                 Say "Tailscale https 포트 $RemotePort 를 다른 프로젝트가 쓰고 있습니다"; return $null
             }
             # An older launcher published the app on another port: release it if only this app is there.
-            if ($ours -and $handlers.Count -eq 1) { & $ts serve --https=$port off *> $null }
+            $funnel = $cfg.AllowFunnel -and $cfg.AllowFunnel.PSObject.Properties[$site.Name].Value
+            if ($ours -and $handlers.Count -eq 1 -and -not $funnel) { & $ts serve --https=$port off *> $null }
         }
     }
     & $ts serve --bg --https=$RemotePort 8282 *> $null
@@ -94,7 +95,7 @@ function Publish-Tailnet {
 function Wait-Page {
     for ($i = 0; $i -lt 90; $i++) {
         try {
-            $r = Invoke-WebRequest "$Url/api/settings" -UseBasicParsing -TimeoutSec 3
+            $r = Invoke-WebRequest "$Url/" -UseBasicParsing -TimeoutSec 3
             if ($r.StatusCode -eq 200) { return $true }
         } catch { }
         Start-Sleep -Seconds 2

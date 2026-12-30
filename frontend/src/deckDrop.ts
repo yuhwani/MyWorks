@@ -9,7 +9,7 @@ const isFileDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("
  * Drag-and-drop of a lecture deck (PDF/PPT) onto an element. Spread `handlers` on the drop target;
  * `over` is true while a file is dragged over it. A dropped file of another type calls onReject.
  */
-export function useDeckDrop(onFile: (f: File) => void, onReject?: (name: string) => void) {
+export function useDeckDrop(onFiles: (files: File[]) => void, onReject?: (name: string) => void) {
   const [over, setOver] = useState(false);
   const handlers = {
     onDragOver: (e: DragEvent) => {
@@ -26,10 +26,10 @@ export function useDeckDrop(onFile: (f: File) => void, onReject?: (name: string)
       if (!isFileDrag(e)) return;
       e.preventDefault();
       setOver(false);
-      const f = e.dataTransfer.files[0];
-      if (!f) return;
-      if (DECK_EXT.some((x) => f.name.toLowerCase().endsWith(x))) onFile(f);
-      else onReject?.(f.name);
+      const files = Array.from(e.dataTransfer.files);
+      const invalid = files.find(file => !DECK_EXT.some(ext => file.name.toLowerCase().endsWith(ext)));
+      if (invalid) onReject?.(invalid.name);
+      else if (files.length) onFiles(files);
     },
   };
   return { over, handlers };

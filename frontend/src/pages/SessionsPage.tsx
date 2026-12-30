@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { recordingHome } from "../routes";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, fmtTime } from "../api/client";
 import { STATUS_LABELS, type SessionSummary } from "../api/types";
@@ -163,10 +164,10 @@ export function SessionsPage() {
       {sessions && applied.by === "course" && applied.course && results.length === 0 ? (
         <div className="card empty">
           '{courses.find(([id]) => String(id) === applied.course)?.[1] ?? "이"}' 폴더에는 아직 녹음이 없습니다.{" "}
-          <Link to={`/?folder=${applied.course}`}>이 폴더에서 녹음하기</Link>
+          <Link to={`${recordingHome}?folder=${applied.course}`}>과목 열기</Link>
         </div>
       ) : sessions && sessions.length === 0 ? (
-        <div className="card empty">아직 수업이 없습니다. <Link to="/">실시간 녹음</Link>을 시작하세요.</div>
+        <div className="card empty">아직 수업이 없습니다. <Link to={recordingHome}>수업 관리</Link>에서 녹음을 시작하세요.</div>
       ) : sessions && results.length === 0 ? (
         <div className="card empty">조건에 맞는 수업이 없습니다. <button className="btn tiny" onClick={reset}>조건 초기화</button></div>
       ) : (
@@ -192,7 +193,7 @@ function Row({ s }: { s: SessionSummary }) {
   const nav = useNavigate();
   const recording = s.status === "recording";
   const open = (tab?: string) =>
-    nav(recording ? `/sessions/${s.id}` : `/sessions/${s.id}${tab ? `?tab=${tab}` : ""}`, { state: { fromList: true } });
+    nav(recording ? `${recordingHome}/sessions/${s.id}` : `${recordingHome}/sessions/${s.id}${tab ? `?tab=${tab}` : ""}`, { state: { fromList: true } });
   const doc = (on: boolean, tab: string, off: string) => (
     <td className="c" onClick={(e) => e.stopPropagation()}>
       {on

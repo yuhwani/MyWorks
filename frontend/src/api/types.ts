@@ -5,10 +5,12 @@ export type SessionStatus = "recording" | "recorded" | "transcribing" | "refinin
 export type AiKind = "summary" | "notes";
 
 export interface Course {
+  parent_id?: number | null;
   id: number;
   name: string;
   language: Lang;
   glossary: string;
+  description: string;
   materials_subdir: string | null;
   session_count?: number;   // recordings in the folder (GET /api/courses)
   last_date?: string | null;
@@ -27,6 +29,9 @@ export interface SessionSummary {
   duration_s: number;
   started_at: string;
   dir: string;
+  pdf_names?: string[];
+  deck_links?: { filename: string; source_name: string; source_course_id: number | null }[];
+  deck_course_id?: number | null;
   deck: string | null;          // loaded lecture PDF
   deck_prefix: string | null;   // "7" -> slide labels "7-12"
   original_deleted: number;
@@ -57,6 +62,8 @@ export const HIDDEN_LABELS: Record<HiddenReason, string> = {
 };
 
 export interface SlideMark {
+  deck?: string | null;
+  note_id?: string | null;
   at_ms: number;
   page: number;
   label: string;
@@ -74,7 +81,11 @@ export interface Material {
   origin: "upload" | "folder" | "library";   // library: uploaded to the course
 }
 
+export interface LibraryFolder { id: number; name: string; files: Material[] }
 export interface CourseMaterials {
+  ancestors: LibraryFolder[];
+  syllabus: { name: string; size: number } | null;
+  effective_glossary: string;
   files: Material[];
   job: Job | null;   // glossary from the latest upload
 }
@@ -96,6 +107,7 @@ export interface Job {
 }
 
 export interface SessionDetail extends SessionSummary {
+  deck_order: string[];
   segments: Segment[];
   bookmarks: Bookmark[];
   materials: Material[];
@@ -122,7 +134,7 @@ export type LiveEvent =
   | { type: "final"; segment: Segment }
   | { type: "revise"; remove: number[]; segment: Segment } // review pass: these lines become one corrected line
   | { type: "translation"; segment_id: number; text_ko: string }
-  | { type: "status"; received_ms: number; stt_lag_ms: number }
+  | { type: "status"; received_ms: number; stt_lag_ms: number; glossary_count?: number }
   | { type: "error"; code: string; message: string }
   | { type: "finished" };
 

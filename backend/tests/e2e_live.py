@@ -10,11 +10,12 @@ import asyncio
 import json
 import sys
 import time
-import urllib.request
 
 import numpy as np
 import soundfile as sf
 import websockets
+
+from test_auth_client import ApiClient
 
 WAV = sys.argv[1]
 PRIMARY = sys.argv[2] if len(sys.argv) > 2 else "ko"
@@ -22,14 +23,9 @@ SPEED = float(sys.argv[3]) if len(sys.argv) > 3 else 4.0
 BASE = sys.argv[4] if len(sys.argv) > 4 else "http://localhost:8282"
 
 
-def api(method, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"content-type": "application/json"})
-    with urllib.request.urlopen(req) as r:
-        return json.loads(r.read())
-
-
 async def main():
+    client = ApiClient(BASE)
+    api = client.request
     courses = {c["name"]: c for c in api("GET", "/api/courses")}
     course = courses.get("E2E 테스트") or api("POST", "/api/courses", {"name": "E2E 테스트", "language": PRIMARY})
     sess = api("POST", "/api/sessions", {"course_id": course["id"], "date": time.strftime("%Y-%m-%d"),
@@ -39,7 +35,7 @@ async def main():
     assert sr == 16000
     finals = []
     t_start = 0.0
-    async with websockets.connect(BASE.replace("http", "ws") + f"/ws/sessions/{sess['id']}", max_size=None, ping_timeout=None) as ws:
+    async with websockets.connect(BASE.replace("http", "ws") + f"/ws/sessions/{sess['id']}", additional_headers=client.websocket_headers(), max_size=None, ping_timeout=None) as ws:
         await ws.send(json.dumps({"type": "hello", "sample_rate": 16000, "resume_from_ms": 0}))
         print(json.loads(await ws.recv()))
         t_start = time.monotonic()  # measure latency from when streaming starts (after model load)

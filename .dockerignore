@@ -2,6 +2,7 @@
 frontend/dist
 **/__pycache__
 .env
+.venv
 data
 bench
 docs

@@ -27,6 +27,8 @@ export function DownloadsPage() {
   const [folder, setFolder] = useState<string>("");
   const [kinds, setKinds] = useState<Set<Kind>>(new Set(["original", "summary", "notes"]));
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  // Folders start closed; the arrow opens one to pick its recordings one by one.
+  const [open, setOpen] = useState<Set<string>>(new Set());
 
   const done = (sessions ?? []).filter((s) => s.status === "done" || s.status === "error");
   const folders = useMemo(() => [...new Set(done.map((s) => s.course_name))].sort((a, b) => a.localeCompare(b, "ko")), [done]);
@@ -50,7 +52,11 @@ export function DownloadsPage() {
   };
 
   const chosen = shown.filter((s) => picked.has(s.id));
-  const files = chosen.reduce((n, s) => n + [...kinds].filter((k) => has(s, k)).length, 0);
+  // A document kind none of the chosen recordings has yet (e.g. 요약 노트 not made) can't be picked.
+  const ready = (k: Kind) => chosen.filter((s) => has(s, k)).length;
+  const usable = (k: Kind) => !chosen.length || ready(k) > 0;
+  const want = [...kinds].filter(usable);
+  const files = chosen.reduce((n, s) => n + want.filter((k) => has(s, k)).length, 0);
   const allShown = shown.length > 0 && shown.every((s) => picked.has(s.id));
 
   return (
@@ -68,17 +74,23 @@ export function DownloadsPage() {
           </div>
           <label className="sf-label">받을 문서</label>
           <div className="sf-field sf-radios">
-            {KINDS.map((k) => (
-              <label key={k.key} className="radio">
-                <input type="checkbox" checked={kinds.has(k.key)} onChange={() => setKinds(toggle(kinds, k.key))} /> {k.label}
-              </label>
-            ))}
+            {KINDS.map((k) => {
+              const ok = usable(k.key), n = ready(k.key);
+              return (
+                <label key={k.key} className={`radio${ok ? "" : " disabled"}`}
+                  title={ok ? undefined : `선택한 수업에 아직 ${k.label}${k.key === "original" ? "이" : "가"} 없습니다`}>
+                  <input type="checkbox" disabled={!ok} checked={ok && kinds.has(k.key)} onChange={() => setKinds(toggle(kinds, k.key))} /> {k.label}
+                  {ok && chosen.length > 0 && n < chosen.length && <span className="muted small"> ({n}/{chosen.length}개)</span>}
+                </label>
+              );
+            })}
           </div>
           <span />
           <div className="sf-field">
             <a className={`btn primary${files ? "" : " disabled-link"}`} aria-disabled={!files}
-              href={files ? api.zipUrl(chosen.map((s) => s.id), [...kinds]) : undefined} download>
-              <Icon name="download" /> 선택한 {chosen.length}개 수업 · 파일 {files}개 한 번에 받기 (.zip)
+              href={files ? api.zipUrl(chosen.map((s) => s.id), want) : undefined} download
+              title={files ? `수업 ${chosen.length}개 · 파일 ${files}개 (.zip: 문서 종류 / 수업 폴더 / 녹음)` : "받을 수업을 고르세요"}>
+              <Icon name="download" /> 다운로드
             </a>
             {picked.size > 0 && <button className="btn ghost" onClick={() => setPicked(new Set())}>선택 해제</button>}
           </div>
@@ -101,13 +113,24 @@ export function DownloadsPage() {
             <tbody>
               {groups.map(([name, list]) => {
                 const allIn = list.every((s) => picked.has(s.id));
+                const count = list.filter((s) => picked.has(s.id)).length;
+                const expanded = open.has(name);
                 return [
                   <tr key={`g-${name}`} className="dl-group" onClick={() => setMany(list.map((s) => s.id), !allIn)}>
-                    <td className="c"><input type="checkbox" checked={allIn} readOnly /></td>
-                    <td colSpan={3 + KINDS.length}><strong className="row-ico"><Icon name="folder" /> {name}</strong> <span className="muted small">{list.length}개</span></td>
+                    <td className="c"><input type="checkbox" checked={allIn} readOnly aria-label={`${name} 전체 선택`}
+                      ref={(el) => { if (el) el.indeterminate = count > 0 && !allIn; }} /></td>
+                    <td colSpan={3 + KINDS.length}>
+                      <button type="button" className="dl-fold" aria-expanded={expanded}
+                        aria-label={expanded ? `${name} 접기` : `${name} 펼치기`} title={expanded ? "접기" : "녹음 목록 펼치기"}
+                        onClick={(e) => { e.stopPropagation(); setOpen(toggle(open, name)); }}>
+                        <Icon name={expanded ? "chevronDown" : "chevronRight"} size={16} />
+                      </button>
+                      <strong className="row-ico"><Icon name="folder" /> {name}</strong>{" "}
+                      <span className="muted small">{list.length}개{count > 0 && ` · ${count}개 선택`}</span>
+                    </td>
                   </tr>,
-                  ...list.map((s) => (
-                    <tr key={s.id} className={picked.has(s.id) ? "picked" : ""} onClick={() => setPicked(toggle(picked, s.id))}>
+                  ...(expanded ? list : []).map((s) => (
+                    <tr key={s.id} className={`dl-item${picked.has(s.id) ? " picked" : ""}`} onClick={() => setPicked(toggle(picked, s.id))}>
                       <td className="c"><input type="checkbox" checked={picked.has(s.id)} readOnly /></td>
                       <td className="muted">{s.course_name}</td>
                       <td className="nowrap">{dayLabel(s.date)}{s.seq > 1 && <span className="muted small"> ({s.seq}번째)</span>}</td>

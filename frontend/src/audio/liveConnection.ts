@@ -25,6 +25,7 @@ export class LiveConnection {
 
   constructor(
     private sessionId: number,
+    private accountId: string,
     private onEvent: (e: LiveEvent) => void,
     private onState: (s: ConnState) => void,
   ) {
@@ -32,8 +33,9 @@ export class LiveConnection {
   }
 
   private connect() {
+    if (this.closed) return;
     this.onState(this.retry ? "reconnecting" : "connecting");
-    const ws = new WebSocket(wsUrl(`/ws/sessions/${this.sessionId}`));
+    const ws = new WebSocket(wsUrl(`/ws/sessions/${this.sessionId}?account=${encodeURIComponent(this.accountId)}`));
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.ready = false;
@@ -67,7 +69,8 @@ export class LiveConnection {
       this.ws = null;
       this.ready = false;
       if (this.closed) return;
-      if (e.code === 4404) {
+      if (e.code === 4401) window.dispatchEvent(new Event("account-expired"));
+      if (e.code === 4404 || e.code === 4401) {
         this.closed = true;
         this.onState("closed");
         return;

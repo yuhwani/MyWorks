@@ -1,3 +1,5 @@
+# Fixed project name: the folder was renamed (classRecoring -> MyWorks); keep the same container and data.
+name: classrecoring
 services:
   app:
     build: .

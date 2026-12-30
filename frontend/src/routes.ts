@@ -1,0 +1,11 @@
+export const familyHome = "/family";
+export const recordingHome = "/classrecording";
+export const announcementsPath = `${familyHome}/announcements`;
+export const announcementComposePath = `${announcementsPath}/write`;
+export const feedbackPath = `${familyHome}/feedback`;
+export const feedbackManagementPath = `${feedbackPath}/manage`;
+export const membersPath = `${familyHome}/members`;
+export const calendarPath = `${familyHome}/calendar`;
+export const albumPath = `${familyHome}/album`;
+export const albumUploadPath = `${albumPath}/upload`;
+export const programsPath = `${familyHome}/programs`;

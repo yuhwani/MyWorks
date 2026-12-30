@@ -1,4 +1,4 @@
-import { api } from "../api/client";
+import { api, currentAccountId } from "../api/client";
 import type { Lang, LiveEvent, Segment } from "../api/types";
 import { startCapture, type Capture, type CaptureSource } from "./capture";
 import { LiveConnection, type ConnState } from "./liveConnection";
@@ -15,6 +15,7 @@ export interface RecorderState {
   conn: ConnState;
   elapsedMs: number;
   sttLagMs: number;
+  glossaryCount: number | null;
   liveTranslate: boolean;
   error: string | null;
   notice: string | null;
@@ -23,7 +24,7 @@ export interface RecorderState {
 
 const initial: RecorderState = {
   sessionId: null, source: null, active: false, paused: false, slide: null, segments: [], partial: null, level: 0, conn: "closed",
-  elapsedMs: 0, sttLagMs: 0, liveTranslate: false, error: null, notice: null, finishing: false,
+  elapsedMs: 0, sttLagMs: 0, glossaryCount: null, liveTranslate: false, error: null, notice: null, finishing: false,
 };
 
 /**
@@ -51,6 +52,8 @@ class Recorder {
   /** Start (or resume) capturing for an existing session that is in `recording` status. */
   async start(sessionId: number, source: CaptureSource, existing: Segment[] = [], deviceId?: string) {
     if (this.state.active) throw new Error("이미 녹음 중인 수업이 있습니다");
+    const accountId = currentAccountId();
+    if (!accountId) throw new Error("로그인이 필요합니다");
     const capture = await startCapture(source, {
       onFrame: (pcm) => {
         if (this.state.paused) return; // paused: nothing is recorded (the timer stops too)
@@ -60,13 +63,19 @@ class Recorder {
       onLevel: (rms) => { if (!this.state.paused) this.set({ level: rms }); },
       onEnded: (reason) => this.set({ error: `${reason}. 녹음은 저장되어 있습니다. '이어서 녹음'으로 계속할 수 있습니다.`, active: false }),
     }, deviceId);
+    if (accountId !== currentAccountId()) {
+      capture.stop();
+      throw new Error("로그인 계정이 변경되었습니다");
+    }
     this.capture = capture;
     this.set({ ...initial, sessionId, source, active: true, segments: existing, conn: "connecting" });
-    this.conn = new LiveConnection(sessionId, (e) => this.onEvent(e), (c) => this.set({ conn: c }));
+    this.conn = new LiveConnection(sessionId, accountId, (e) => this.onEvent(e), (c) => this.set({ conn: c }));
     try {
-      this.wakeLock = await navigator.wakeLock?.request("screen");
+      const lock = await navigator.wakeLock?.request("screen");
+      if (this.capture === capture) this.wakeLock = lock;
+      else void lock?.release();
     } catch { /* not critical */ }
-    window.addEventListener("beforeunload", beforeUnload);
+    if (this.capture === capture) window.addEventListener("beforeunload", beforeUnload);
   }
 
   private onEvent(e: LiveEvent) {
@@ -90,7 +99,7 @@ class Recorder {
         this.set({ segments: this.state.segments.map((s) => (s.id === e.segment_id ? { ...s, text_ko: e.text_ko } : s)) });
         break;
       case "status":
-        this.set({ sttLagMs: e.stt_lag_ms });
+        this.set({ sttLagMs: e.stt_lag_ms, glossaryCount: e.glossary_count ?? null });
         break;
       case "error":
         this.set({ notice: e.message, liveTranslate: e.code === "translate_unavailable" ? false : this.state.liveTranslate });
@@ -108,11 +117,14 @@ class Recorder {
     if (this.state.active) this.set({ paused: false });
   }
 
+  private slideDeck = "";
+
   /** The student turned to `page` of the loaded deck. */
-  setSlide(page: number, label: string) {
-    if (!this.state.active || label === this.state.slide) return;
+  setSlide(page: number, label: string, deck: string, note = "") {
+    if (!this.state.active || (label === this.state.slide && deck === this.slideDeck)) return;
+    this.slideDeck = deck;
     this.set({ slide: label });
-    this.conn?.sendControl({ type: "slide", page, label });
+    this.conn?.sendControl({ type: "slide", page, label, deck, note_id: note });
   }
 
   setLiveTranslate(on: boolean) {
@@ -127,11 +139,14 @@ class Recorder {
   /** Stop capturing, make sure the server has every frame and has transcribed it, then end the session. */
   async stop() {
     const id = this.state.sessionId;
+    const owner = currentAccountId();
+    const connection = this.conn;
     this.capture?.stop();
     this.capture = null;
     this.set({ finishing: true, level: 0 });
-    await this.conn?.flush();
-    await this.conn?.finish();
+    await connection?.flush();
+    await connection?.finish();
+    if (owner !== currentAccountId() || this.conn !== connection) return;
     this.conn?.close();
     this.conn = null;
     void this.wakeLock?.release();
@@ -139,6 +154,17 @@ class Recorder {
     window.removeEventListener("beforeunload", beforeUnload);
     this.set({ active: false });
     if (id) await api.stop(id);
+    this.set({ ...initial });
+  }
+
+  reset() {
+    this.capture?.stop();
+    this.capture = null;
+    this.conn?.close();
+    this.conn = null;
+    void this.wakeLock?.release();
+    this.wakeLock = null;
+    window.removeEventListener("beforeunload", beforeUnload);
     this.set({ ...initial });
   }
 

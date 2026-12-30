@@ -6,11 +6,23 @@
 ## 실행 (Docker)
 
 ```powershell
-copy .env.example .env      # 처음 한 번. DATA_DIR은 OneDrive 밖으로 둔다
+copy .env.example .env      # 처음 한 번. ADMIN_PASSWORD와 DATA_DIR을 설정한다
 docker compose up -d --build
 ```
 
 브라우저(Chrome 또는 Edge)로 http://localhost:8282 을 연다.
+첫 주소에는 랜딩 페이지가 표시된다. 로그인하면 **가족 홈**에서 공지와 피드백을 확인할 수 있고, 사이드바 **프로그램 → ClassRecording**에서 녹음·수업·다운로드 메뉴를 이용할 수 있다.
+
+### 관리자와 가족 계정
+
+- 첫 실행 시 `.env`의 `ADMIN_USERNAME`과 `ADMIN_PASSWORD`로 관리자 계정이 만들어진다. 이후에는 **회원 관리 → 관리자 로그인 정보**에서 현재 비밀번호를 입력해 아이디와 비밀번호를 바꿀 수 있다. 관리자와 신규 회원의 새 비밀번호는 10자 이상이며 영문·숫자·특수문자를 각각 하나 이상 포함해야 한다.
+- 가족은 로그인 화면에서 **회원가입**을 눌러 신청한다. 이름, 생년월일, 성별은 필수이며 관리자에게 남길 메시지는 선택이다. 관리자는 사이드바 **회원 관리**의 배지에서 승인 대기 건수를 확인하고 각 가입을 승인하거나 거절할 수 있다. 기존 회원의 이용을 중지하면 로그인 세션이 만료된다.
+- 회원은 **피드백 작성**에서 관리자에게 의견을 보내고 접수 내역을 확인할 수 있다. 관리자는 **피드백 관리**에서 처리 상태를 변경할 수 있다.
+- 모든 회원이 **공지사항**에 글을 올릴 수 있다. 작성자와 관리자는 공지를 수정·삭제할 수 있고, 관리자는 상단 고정과 개별 메시지 발송을 할 수 있다.
+- **가족 달력**에서 날짜를 한 번 누르면 그날 일정이 표시된다. 날짜를 두 번 누르거나 **일정 추가**를 누르면 별도 창에서 일정을 추가하고 카테고리를 편집할 수 있다. 일정에 첨부한 사진과 동영상은 같은 날짜의 **사진첩**에 표시된다.
+- 계정 DB와 계정별 녹음·받아쓰기·강의자료·설정은 `DATA_DIR` 볼륨에 저장한다. 기존 단일 사용자 데이터는 처음 실행할 때 관리자 계정으로 복사된다. 원본은 기존 위치에 남는다.
+
+인터넷에서 가족이 접속할 주소는 Tailscale Funnel로 공개할 수 있다. 앱의 로그인 화면이 동작하는지 확인한 뒤, 사용 중인 서비스가 없는 Funnel 포트를 지정한다. 예를 들어 8443이 비어 있으면 `tailscale funnel --bg --https=8443 http://127.0.0.1:8282`로 공개하고, `tailscale funnel status`에서 HTTPS 주소를 확인한다.
 
 ### 바탕화면 바로가기
 
@@ -23,8 +35,8 @@ Docker가 꺼져 있으면 켜고, 마지막 빌드 이후 코드가 바뀌었�
 이미 최신 상태로 실행 중이면 페이지만 연다. 마지막 빌드 기록은 `%LOCALAPPDATA%\ClassRecording\build.stamp`에 둔다.
 
 - 처음 녹음할 때 STT 모델을 내려받느라 1~3분 걸린다. 모델은 `models` 볼륨에 저장되어 다음부터는 바로 시작한다.
-- Claude 기능을 쓰려면 **설정**에서 API 키를 등록한다. 키는 `DATA_DIR/.secrets.json`에만 저장된다.
-- 강의자료 폴더를 연결하려면 `.env`에 `MATERIALS_DIR`을 지정하고 `docker compose up -d`를 다시 실행한다.
+- Claude 기능을 쓰려면 각 계정의 **설정**에서 API 키를 등록한다.
+- 강의자료는 과목에서 직접 업로드할 수 있다. 호스트 폴더를 연결하려면 `.env`에서 `MATERIALS_DIR`을 지정하고, 그 아래에 계정 ID와 같은 이름의 하위 폴더를 만든다. 계정 ID는 설정 화면에 표시되는 데이터 폴더 경로의 마지막 부분이다.
 
 ### 집 데스크톱(NVIDIA GPU)에서 돌리고 노트북·태블릿으로 접속하기
 
@@ -37,7 +49,7 @@ Docker가 꺼져 있으면 켜고, 마지막 빌드 이후 코드가 바뀌었�
    ```powershell
    git clone https://github.com/yuhwani/ClassRecording.git
    cd ClassRecording
-   copy .env.example .env      # DATA_DIR 등 경로 확인
+   copy .env.example .env      # ADMIN_PASSWORD 및 DATA_DIR 설정
    powershell -ExecutionPolicy Bypass -File scripts\make-shortcut.ps1
    ```
 3. 바탕화면 **ClassRecording** 아이콘을 누른다. `nvidia-smi`가 되면 자동으로 GPU용으로 빌드한다(`docker-compose.gpu.yml`). 처음 빌드는 CUDA 라이브러리 때문에 오래 걸린다.
